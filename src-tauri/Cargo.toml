@@ -1,8 +1,8 @@
 [package]
-name = "streamtube-accessible"
-version = "0.1.0"
+name = "streamtube-accessible-desktop"
+version = "1.2.5"
 edition = "2024"
-description = "Accessible Tauri v2 + WebView2 YouTube desktop client reusing Stream-Tube-Desktop v1.2.5 backend (MIT)"
+description = "Accessible Windows YouTube client built with Tauri v2 + WebView2, reusing Stream-Tube-Desktop's Rust backend"
 license = "MIT"
 
 [lib]
@@ -14,11 +14,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-# UI-independent dependencies from Stream-Tube-Desktop v1.2.5 (no gpui-kit, no vendor patches)
-anyhow = "1"
 ureq = { version = "3", features = ["json", "socks-proxy"] }
 url = "2"
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -28,39 +26,11 @@ sha1 = "0.11"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 dirs = "6"
-if-addrs = { version = "0.15", features = ["link-local"] }
-libloading = "0.9"
-image = { version = "0.25", default-features = false }
-futures = "0.3"
-smallvec = "1"
-unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 rand = "0.9"
-open = "5"
-raw-window-handle = "0.6"
 rquickjs = "0.14"
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
-    "Foundation",
-    "Media",
-    "Storage_Streams",
-    "Win32_System_Com",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Power",
-    "Win32_System_Threading",
-    "Win32_System_WinRT",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_Common",
-    "Win32_UI_WindowsAndMessaging",
-] }
-
-[profile.dev]
-opt-level = 1
-
-[profile.dev.package."*"]
-opt-level = 2
 
 [profile.release]
 opt-level = 3
 lto = "thin"
+strip = false

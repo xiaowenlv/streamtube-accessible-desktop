@@ -32,10 +32,60 @@
     currentVideo: null,
     mediaEl: null,
     hlsInstance: null,
+    shouldAutoplay: false,
+    playbackRate: 1.0,
     commentsContinuation: null,
     skippedUuids: new Set(),
     progressTimer: null,
   };
+
+  const PLAYBACK_RATE_KEY = "streamtube_playback_rate";
+
+  function loadSavedPlaybackRate() {
+    try {
+      const raw = window.localStorage.getItem(PLAYBACK_RATE_KEY);
+      if (raw !== null) {
+        const parsed = parseFloat(raw);
+        if (Number.isFinite(parsed) && parsed >= 0.25 && parsed <= 4.0) {
+          return parsed;
+        }
+      }
+    } catch (_) {}
+    return 1.0;
+  }
+
+  function savePlaybackRate(rate) {
+    const valid = Number.isFinite(rate) && rate >= 0.25 && rate <= 4.0 ? rate : 1.0;
+    state.playbackRate = valid;
+    try {
+      window.localStorage.setItem(PLAYBACK_RATE_KEY, String(valid));
+    } catch (_) {}
+    return valid;
+  }
+
+  function syncSpeedControl() {
+    const select = document.getElementById("speed-select");
+    if (!select) return;
+    const rateStr = String(state.playbackRate);
+    const hasOption = Array.from(select.options).some((opt) => parseFloat(opt.value) === state.playbackRate);
+    if (hasOption) {
+      const match = Array.from(select.options).find((opt) => parseFloat(opt.value) === state.playbackRate);
+      if (match) select.value = match.value;
+    } else {
+      const opt = document.createElement("option");
+      opt.value = rateStr;
+      opt.textContent = `${rateStr} 倍速`;
+      select.appendChild(opt);
+      select.value = rateStr;
+    }
+  }
+
+  function applyPlaybackRate(el) {
+    if (!el) return;
+    try {
+      el.playbackRate = state.playbackRate;
+    } catch (_) {}
+  }
 
   function announce(msg) {
     if (!announcer) return;
@@ -294,8 +344,10 @@
     return kind === "hls" || url.includes(".m3u8") || mime.includes("mpegurl");
   }
 
-  function buildMediaElement(info) {
+  function buildMediaElement(info, options = {}) {
     destroyHls();
+    const autoplay = options.autoplay !== undefined ? !!options.autoplay : !!state.shouldAutoplay;
+    state.shouldAutoplay = false;
     const container = document.getElementById("media-container");
     container.innerHTML = "";
     const audioOnly = !!state.settings.audio_only;
@@ -332,26 +384,48 @@
     }
 
     el.volume = Math.max(0, Math.min(1, (state.settings.volume ?? 100) / 100));
-    el.playbackRate = state.settings.default_speed || 1.0;
+    applyPlaybackRate(el);
+    let autoplayTriggered = false;
+    const tryAutoplay = () => {
+      if (!autoplay || autoplayTriggered) return;
+      autoplayTriggered = true;
+      el.play().catch((err) => {
+        console.debug?.("Autoplay blocked or deferred:", err);
+      });
+    };
 
     setMediaStatus(`正在加载流：${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}，来源：${info.stream_source || "未知"}）…`);
 
     el.addEventListener("loadedmetadata", () => {
       setMediaStatus(`已就绪：${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）`);
+      applyPlaybackRate(el);
       updateSeekSlider();
       applyCaptionSelection();
       if (state.settings.resume_playback && info.resume_position && info.resume_position > 5) {
         el.currentTime = info.resume_position;
         announce(`已恢复到 ${formatSpokenTime(info.resume_position)}`);
       }
+      if (!useHls) {
+        tryAutoplay();
+      }
     });
+
+    if (!useHls) {
+      el.addEventListener("canplay", () => {
+        applyPlaybackRate(el);
+        tryAutoplay();
+      }, { once: true });
+    }
 
     el.addEventListener("timeupdate", () => {
       updateSeekSlider();
       checkSponsorBlock();
     });
 
-    el.addEventListener("play", () => announce("开始播放"));
+    el.addEventListener("play", () => {
+      applyPlaybackRate(el);
+      announce("开始播放");
+    });
     el.addEventListener("pause", () => {
       announce("已暂停");
       saveCurrentProgress();
@@ -412,6 +486,8 @@
         hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
           const levelCount = data && Array.isArray(data.levels) ? data.levels.length : 0;
           setMediaStatus(`HLS 已解析（${levelCount} 个码率档位，${isProxied ? "本地代理" : "直连"}），已就绪…`);
+          applyPlaybackRate(el);
+          tryAutoplay();
         });
 
         hls.on(window.Hls.Events.ERROR, (_event, data) => {
@@ -439,13 +515,19 @@
         hls.loadSource(src);
         hls.attachMedia(el);
       } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
+        el.autoplay = autoplay;
         el.src = src;
+        el.addEventListener("loadedmetadata", () => {
+          applyPlaybackRate(el);
+          tryAutoplay();
+        }, { once: true });
       } else {
         const msg = `当前 WebView 环境不支持 HLS 播放（hls.js / MSE 不可用，且原生不支持 application/vnd.apple.mpegurl）；${availSummary}。`;
         setMediaStatus(msg);
         announce(msg);
       }
     } else {
+      el.autoplay = autoplay;
       el.src = src;
     }
   }
@@ -502,6 +584,8 @@
 
   async function openVideo(videoId) {
     destroyHls();
+    state.shouldAutoplay = true;
+    syncSpeedControl();
     setView("watch");
     const titleEl = document.getElementById("watch-title");
     const metaEl = document.getElementById("watch-meta");
@@ -672,7 +756,8 @@
     announce(state.settings.audio_only ? "已切换到仅音频模式" : "已切换到视频模式");
     if (state.currentVideo) {
       const pos = state.mediaEl ? state.mediaEl.currentTime : 0;
-      buildMediaElement(state.currentVideo);
+      const shouldResumePlay = state.mediaEl ? (!state.mediaEl.paused || state.mediaEl.readyState < 2) : true;
+      buildMediaElement(state.currentVideo, { autoplay: shouldResumePlay });
       if (state.mediaEl && pos > 0) {
         state.mediaEl.addEventListener(
           "loadedmetadata",
@@ -745,9 +830,8 @@
       applyCaptionSelection();
     });
     document.getElementById("speed-select").addEventListener("change", (e) => {
-      const rate = parseFloat(e.target.value) || 1.0;
-      state.settings.default_speed = rate;
-      if (state.mediaEl) state.mediaEl.playbackRate = rate;
+      const rate = savePlaybackRate(parseFloat(e.target.value) || 1.0);
+      applyPlaybackRate(state.mediaEl);
       announce(`播放速度已设为 ${rate} 倍`);
     });
 
@@ -854,6 +938,8 @@
   }
 
   async function init() {
+    state.playbackRate = loadSavedPlaybackRate();
+    syncSpeedControl();
     bindEvents();
     try {
       const [settings, i18n] = await Promise.all([

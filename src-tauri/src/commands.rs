@@ -833,3 +833,112 @@ pub fn auth_logout(state: tauri::State<'_, AppState>) -> AuthStatusDto {
     auth::sign_out();
     current_auth_status()
 }
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChannelTabDto {
+    pub title: String,
+    pub kind: String,
+    pub params: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChannelInfoDto {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub handle: Option<String>,
+    pub subscribers_text: Option<String>,
+    pub video_count_text: Option<String>,
+    pub description: Option<String>,
+    pub banner: Option<String>,
+    pub is_subscribed: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChannelResponseDto {
+    pub info: Option<ChannelInfoDto>,
+    pub tabs: Vec<ChannelTabDto>,
+    pub items: Vec<VideoItem>,
+    pub continuation: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ShortsResponseDto {
+    pub items: Vec<VideoItem>,
+    pub continuation: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_channel(
+    channel_id: String,
+    tab_params: Option<String>,
+    continuation: Option<String>,
+) -> Result<ChannelResponseDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(tok) = continuation.filter(|t| !t.is_empty()) {
+            let page = innertube::browse_continue(&tok).map_err(|e| e.to_string())?;
+            return Ok(ChannelResponseDto {
+                info: None,
+                tabs: Vec::new(),
+                items: items_to_videos(page.items),
+                continuation: page.continuation,
+            });
+        }
+        let cid = channel_id.trim().to_string();
+        if cid.is_empty() {
+            return Err("频道 ID 不能为空。".to_string());
+        }
+        let tp = tab_params.filter(|t| !t.is_empty());
+        let cp = innertube::channel(&cid, tp.as_deref()).map_err(|e| e.to_string())?;
+        let is_subscribed = store::is_subscribed(&cp.info.id);
+        let info = ChannelInfoDto {
+            id: cp.info.id,
+            name: cp.info.name,
+            avatar: cp.info.avatar,
+            handle: cp.info.handle,
+            subscribers_text: cp.info.subscribers_text,
+            video_count_text: cp.info.video_count_text,
+            description: cp.info.description,
+            banner: cp.banner,
+            is_subscribed,
+        };
+        let tabs = cp
+            .tabs
+            .into_iter()
+            .map(|t| ChannelTabDto {
+                title: t.title,
+                kind: t.kind,
+                params: t.params,
+                selected: t.selected,
+            })
+            .collect();
+        Ok(ChannelResponseDto {
+            info: Some(info),
+            tabs,
+            items: items_to_videos(cp.page.items),
+            continuation: cp.page.continuation,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_shorts_feed(
+    continuation: Option<String>,
+    seed: Option<String>,
+) -> Result<ShortsResponseDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let tok = continuation.filter(|t| !t.is_empty());
+        let sd = seed.filter(|s| !s.is_empty());
+        let (items, next_tok) =
+            innertube::shorts_feed(tok.as_deref(), sd.as_deref()).map_err(|e| e.to_string())?;
+        Ok(ShortsResponseDto {
+            items,
+            continuation: next_tok,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

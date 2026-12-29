@@ -29,6 +29,8 @@
 
     <nav aria-label="主导航" class="main-nav">
       <button type="button" class="nav-btn active" data-view="home" aria-current="page" id="nav-home">首页</button>
+      <button type="button" class="nav-btn" data-view="shorts" id="nav-shorts">短视频</button>
+      <button type="button" class="nav-btn" data-view="music" id="nav-music">音乐</button>
       <button type="button" class="nav-btn" data-view="subscriptions" id="nav-subs">订阅</button>
       <button type="button" class="nav-btn" data-view="history" id="nav-history">历史</button>
       <button type="button" class="nav-btn" data-view="settings" id="nav-settings">设置</button>
@@ -38,7 +40,7 @@
   <main id="main-content" tabindex="-1" class="app-main">
     <section id="list-view" aria-labelledby="list-heading">
       <div class="section-bar">
-        <h2 id="list-heading">首页推荐 / 订阅动态</h2>
+        <h2 id="list-heading" tabindex="-1">首页推荐 / 订阅动态</h2>
         <button type="button" id="refresh-btn">刷新</button>
       </div>
       <div id="list-status" class="status-text" aria-live="polite"></div>
@@ -48,8 +50,90 @@
       </div>
     </section>
 
+    <section id="channel-view" aria-labelledby="channel-heading" hidden>
+      <div class="watch-top-bar">
+        <button type="button" id="channel-back-btn">返回上一页（Esc）</button>
+      </div>
+      <div class="channel-header">
+        <h2 id="channel-heading" tabindex="-1">频道主页</h2>
+        <div id="channel-meta" class="watch-meta"></div>
+        <div class="watch-actions">
+          <button type="button" id="channel-sub-btn" aria-pressed="false">订阅频道</button>
+        </div>
+        <pre id="channel-description" class="description-text" hidden></pre>
+      </div>
+      <div id="channel-tabs" class="channel-tabs" role="tablist" aria-label="频道内容标签"></div>
+      <div id="channel-status" class="status-text" role="status" aria-live="polite"></div>
+      <ul id="channel-video-list" class="video-list" aria-label="频道视频列表"></ul>
+      <div class="pager">
+        <button type="button" id="channel-load-more-btn" hidden>加载更多</button>
+      </div>
+    </section>
+
+    <section id="shorts-view" aria-labelledby="shorts-heading" hidden>
+      <div class="section-bar">
+        <h2 id="shorts-heading" tabindex="-1">短视频</h2>
+        <button type="button" id="shorts-refresh-btn">刷新短视频</button>
+      </div>
+      <div id="shorts-player-box" class="detail-section">
+        <h3 id="shorts-title">正在准备短视频…</h3>
+        <div id="shorts-meta" class="watch-meta"></div>
+        <div id="shorts-media-container" class="media-container shorts-media-container" aria-label="短视频播放器"></div>
+        <div id="shorts-media-status" class="status-text" role="status" aria-live="polite" hidden></div>
+        <div class="custom-controls" role="region" aria-label="短视频播放控制">
+          <button type="button" id="shorts-play-pause-btn">播放 / 暂停（空格）</button>
+          <button type="button" id="shorts-mute-btn" aria-pressed="false">静音（M）</button>
+          <button type="button" id="shorts-prev-btn">上一条（K）</button>
+          <button type="button" id="shorts-next-btn">下一条（J）</button>
+          <button type="button" id="shorts-auto-advance-btn" aria-pressed="true">播完自动下一条：开</button>
+          <button type="button" id="shorts-sub-btn" aria-pressed="false">订阅频道</button>
+          <button type="button" id="shorts-open-watch-btn">打开完整播放页</button>
+        </div>
+      </div>
+      <div id="shorts-status" class="status-text" role="status" aria-live="polite"></div>
+      <ul id="shorts-list" class="video-list" aria-label="短视频队列"></ul>
+      <div class="pager">
+        <button type="button" id="shorts-load-more-btn" hidden>加载更多短视频</button>
+      </div>
+    </section>
+
+    <section id="music-view" aria-labelledby="music-heading" hidden>
+      <div class="section-bar">
+        <h2 id="music-heading" tabindex="-1">音乐模式（仅音频）</h2>
+        <button type="button" id="music-refresh-btn">加载推荐音乐</button>
+      </div>
+      <form id="music-search-form" role="search" aria-label="搜索音乐" class="search-form music-search-form">
+        <label for="music-search-input" class="sr-only">搜索歌曲、歌手或专辑</label>
+        <input
+          id="music-search-input"
+          type="search"
+          placeholder="搜索歌曲、歌手或专辑（使用现有 YouTube 搜索）"
+          autocomplete="off"
+        />
+        <button type="submit" id="music-search-btn">搜索音乐</button>
+      </form>
+      <div id="music-player-box" class="detail-section" role="region" aria-label="音乐播放器">
+        <h3 id="music-now-playing">尚未选择曲目</h3>
+        <div id="music-meta" class="watch-meta"></div>
+        <div id="music-media-container" class="media-container" aria-label="音频播放器"></div>
+        <div id="music-media-status" class="status-text" role="status" aria-live="polite" hidden></div>
+        <div class="custom-controls" role="region" aria-label="音乐播放控制">
+          <button type="button" id="music-prev-btn">上一首</button>
+          <button type="button" id="music-play-pause-btn">播放 / 暂停（空格）</button>
+          <button type="button" id="music-next-btn">下一首</button>
+          <button type="button" id="music-mute-btn" aria-pressed="false">静音（M）</button>
+          <button type="button" id="music-open-watch-btn">打开完整播放页</button>
+        </div>
+      </div>
+      <div id="music-status" class="status-text" role="status" aria-live="polite"></div>
+      <ul id="music-list" class="video-list" aria-label="音乐曲目列表"></ul>
+      <div class="pager">
+        <button type="button" id="music-load-more-btn" hidden>加载更多音乐</button>
+      </div>
+    </section>
+
     <section id="subs-view" aria-labelledby="subs-heading" hidden>
-      <h2 id="subs-heading">已订阅频道</h2>
+      <h2 id="subs-heading" tabindex="-1">已订阅频道</h2>
       <div class="detail-section import-section" role="region" aria-labelledby="import-heading">
         <h3 id="import-heading">导入订阅文件</h3>
         <div class="field">
@@ -63,7 +147,7 @@
     </section>
 
     <section id="history-view" aria-labelledby="history-heading" hidden>
-      <h2 id="history-heading">观看历史</h2>
+      <h2 id="history-heading" tabindex="-1">观看历史</h2>
       <ul id="history-list" class="video-list" aria-label="观看历史列表"></ul>
     </section>
 
@@ -72,8 +156,11 @@
         <button type="button" id="back-btn">返回列表（Esc）</button>
       </div>
 
-      <h2 id="watch-title">正在加载视频…</h2>
-      <div class="watch-meta" id="watch-meta"></div>
+      <h2 id="watch-title" tabindex="-1">正在加载视频…</h2>
+      <div class="watch-meta" id="watch-meta">
+        <button type="button" id="watch-channel-btn" class="channel-link-btn" hidden></button>
+        <span id="watch-meta-text"></span>
+      </div>
 
       <div class="watch-actions">
         <button type="button" id="sub-toggle-btn" aria-pressed="false">订阅频道</button>
@@ -159,7 +246,7 @@
     </section>
 
     <section id="settings-view" aria-labelledby="settings-heading" hidden>
-      <h2 id="settings-heading">设置</h2>
+      <h2 id="settings-heading" tabindex="-1">设置</h2>
       <section id="auth-section" class="detail-section" aria-labelledby="auth-heading">
         <h3 id="auth-heading">账号登录</h3>
         <div id="auth-status-text" class="status-text" role="status" aria-live="polite">正在检查登录状态…</div>
@@ -250,7 +337,7 @@
   </main>
 
   <footer role="contentinfo" class="app-footer">
-    <p>快捷键：<code>/</code> 搜索 · <code>空格/K</code> 播放暂停 · <code>J/L</code> 快退/快进 · <code>↑/↓</code> 音量 · <code>M</code> 静音 · <code>C</code> 字幕 · <code>A</code> 仅音频 · <code>Esc</code> 返回</p>
+    <p>快捷键：<code>/</code> 搜索 · <code>空格/K</code> 播放暂停 · <code>J/L</code> 快退/快进 · <code>↑/↓</code> 音量 · <code>M</code> 静音 · <code>C</code> 字幕 · <code>A</code> 仅音频 · <code>Esc</code> 返回（短视频页：<code>J/K</code> 下一条/上一条）</p>
   </footer>
 
   <script src="hls.min.js"></script>

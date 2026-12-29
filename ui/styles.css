@@ -318,3 +318,52 @@ button[aria-pressed="true"] {
   color: var(--muted);
   font-size: 0.9rem;
 }
+
+.channel-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.channel-tabs button[aria-selected="true"] {
+  background: var(--accent);
+  color: var(--accent-fg);
+  border-color: var(--accent);
+}
+
+.video-item-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.channel-link-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  font-size: 0.9rem;
+  color: var(--accent);
+  border-radius: 4px;
+}
+
+.channel-link-btn:hover {
+  background: var(--surface);
+  text-decoration: underline;
+}
+
+.music-search-form {
+  margin: 12px 0;
+}
+
+.shorts-media-container video {
+  max-height: 55vh;
+  margin: 0 auto;
+}
+
+.video-item.active-item {
+  border-color: var(--accent);
+}

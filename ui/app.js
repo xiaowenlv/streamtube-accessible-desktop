@@ -5,6 +5,9 @@
   const announcer = document.getElementById("live-announcer");
   const views = {
     home: document.getElementById("list-view"),
+    channel: document.getElementById("channel-view"),
+    shorts: document.getElementById("shorts-view"),
+    music: document.getElementById("music-view"),
     subscriptions: document.getElementById("subs-view"),
     history: document.getElementById("history-view"),
     watch: document.getElementById("watch-view"),
@@ -14,6 +17,7 @@
   let state = {
     currentView: "home",
     previousView: "home",
+    channelReturnView: "home",
     settings: {
       app_language: "zh-CN",
       audio_only: false,
@@ -41,6 +45,36 @@
     authDeviceCode: null,
     authPollInterval: 5,
     lastOpened: {},
+    channel: {
+      id: "",
+      info: null,
+      tabs: [],
+      activeTabParams: null,
+      continuation: null,
+      loaded: false,
+    },
+    shorts: {
+      items: [],
+      index: -1,
+      continuation: null,
+      autoAdvance: true,
+      currentInfo: null,
+      mediaEl: null,
+      hlsInstance: null,
+      loaded: false,
+      loadToken: 0,
+    },
+    music: {
+      query: "",
+      items: [],
+      index: -1,
+      continuation: null,
+      currentInfo: null,
+      mediaEl: null,
+      hlsInstance: null,
+      loaded: false,
+      loadToken: 0,
+    },
   };
 
   const PLAYBACK_RATE_KEY = "streamtube_playback_rate";
@@ -108,14 +142,19 @@
     };
 
     setText("nav-home", t("Home", isZh ? "首页" : "Home"));
+    setText("nav-shorts", t("Shorts", isZh ? "短视频" : "Shorts"));
+    setText("nav-music", t("Music", isZh ? "音乐" : "Music"));
     setText("nav-subs", t("Subscriptions", isZh ? "订阅" : "Subscriptions"));
     setText("nav-history", t("History", isZh ? "历史" : "History"));
     setText("nav-settings", t("Settings", isZh ? "设置" : "Settings"));
     setText("refresh-btn", t("Refresh", isZh ? "刷新" : "Refresh"));
     setText("search-btn", isZh ? "搜索" : "Search");
     setText("back-btn", isZh ? "返回列表（Esc）" : `${t("Back", "Back")} (Esc)`);
+    setText("channel-back-btn", isZh ? "返回上一页（Esc）" : `${t("Back", "Back")} (Esc)`);
     setText("subs-heading", isZh ? "已订阅频道" : t("Subscriptions", "Subscriptions"));
     setText("history-heading", isZh ? "观看历史" : t("History", "History"));
+    setText("shorts-heading", t("Shorts", isZh ? "短视频" : "Shorts"));
+    setText("music-heading", isZh ? "音乐模式（仅音频）" : "Music (audio only)");
     setText("settings-heading", t("Settings", isZh ? "设置" : "Settings"));
     setText("comments-heading", t("Comments", isZh ? "评论" : "Comments"));
     setText("chapters-heading", t("Chapters", isZh ? "章节" : "Chapters"));
@@ -171,11 +210,15 @@
     }, 30);
   }
 
-  function setMediaStatus(msg) {
-    const box = document.getElementById("media-status");
+  function setStatusBox(id, msg) {
+    const box = document.getElementById(id);
     if (!box) return;
     box.textContent = msg;
     box.hidden = !msg;
+  }
+
+  function setMediaStatus(msg) {
+    setStatusBox("media-status", msg);
   }
 
   function formatTime(secs) {
@@ -288,17 +331,86 @@
     }
   }
 
+  function destroyHlsInstance(instance) {
+    if (instance) {
+      try {
+        instance.destroy();
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function destroyHls() {
+    state.hlsInstance = destroyHlsInstance(state.hlsInstance);
+  }
+
+  function destroyShortsMedia() {
+    state.shorts.loadToken += 1;
+    state.shorts.hlsInstance = destroyHlsInstance(state.shorts.hlsInstance);
+    if (state.shorts.mediaEl) {
+      try {
+        state.shorts.mediaEl.pause();
+        state.shorts.mediaEl.removeAttribute("src");
+        state.shorts.mediaEl.load();
+      } catch (_) {}
+      state.shorts.mediaEl = null;
+    }
+    const container = document.getElementById("shorts-media-container");
+    if (container) container.innerHTML = "";
+  }
+
+  function destroyMusicMedia() {
+    state.music.loadToken += 1;
+    state.music.hlsInstance = destroyHlsInstance(state.music.hlsInstance);
+    if (state.music.mediaEl) {
+      try {
+        state.music.mediaEl.pause();
+        state.music.mediaEl.removeAttribute("src");
+        state.music.mediaEl.load();
+      } catch (_) {}
+      state.music.mediaEl = null;
+    }
+    const container = document.getElementById("music-media-container");
+    if (container) container.innerHTML = "";
+  }
+
+  function pauseWatchMedia() {
+    if (state.mediaEl) {
+      try {
+        state.mediaEl.pause();
+      } catch (_) {}
+    }
+  }
+
   function returnFromWatch() {
+    pauseWatchMedia();
     const targetView = state.previousView || "home";
     setView(targetView);
     restoreLastOpenedFocus(targetView);
   }
 
+  function returnFromChannel() {
+    const targetView = state.channelReturnView || "home";
+    setView(targetView);
+    restoreLastOpenedFocus(targetView);
+  }
+
   function setView(name) {
-    if (state.currentView !== "watch" && name === "watch") {
-      state.previousView = state.currentView;
-    } else if (state.currentView !== "watch" && state.currentView !== name) {
-      state.previousView = state.currentView;
+    const prev = state.currentView;
+    if (prev !== name && prev === "shorts") {
+      destroyShortsMedia();
+    }
+    if (prev !== name && prev === "music" && (name === "watch" || name === "shorts")) {
+      destroyMusicMedia();
+    }
+    if (prev !== name && prev === "watch") {
+      saveCurrentProgress();
+      pauseWatchMedia();
+    }
+    if (prev !== "watch" && name === "watch") {
+      state.previousView = prev;
+    } else if (prev !== "watch" && prev !== name) {
+      state.previousView = prev;
     }
     state.currentView = name;
     for (const [key, el] of Object.entries(views)) {
@@ -310,9 +422,6 @@
       if (active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     });
-    if (name !== "watch") {
-      saveCurrentProgress();
-    }
   }
 
   async function callBackend(cmd, args = {}) {
@@ -323,6 +432,8 @@
   function renderVideoList(ul, videos, emptyMsg, options = {}) {
     const startIndex = Number.isInteger(options.startIndex) ? options.startIndex : 0;
     const sourceView = options.sourceView || null;
+    const onSelect = typeof options.onSelect === "function" ? options.onSelect : null;
+    const hideChannelLink = !!options.hideChannelLink;
     if (!options.append) ul.innerHTML = "";
     if (!videos || videos.length === 0) {
       if (!options.append) {
@@ -347,8 +458,9 @@
       title.textContent = v.title || v.id;
       const meta = document.createElement("span");
       meta.className = "video-meta";
+      const channelName = v.channel_name || v.channel || "";
       const parts = [];
-      if (v.channel_name || v.channel) parts.push(v.channel_name || v.channel);
+      if (channelName) parts.push(channelName);
       if (v.duration_secs > 0) parts.push(formatTime(v.duration_secs));
       if (v.is_live) parts.push("直播");
       if (v.views_text) parts.push(v.views_text);
@@ -358,9 +470,29 @@
       btn.addEventListener("click", () => {
         const viewKey = sourceView || (state.currentView !== "watch" ? state.currentView : state.previousView);
         recordLastOpened(viewKey, v.id, itemIndex);
-        openVideo(v.id);
+        if (onSelect) {
+          onSelect(v, itemIndex);
+        } else {
+          openVideo(v.id);
+        }
       });
       li.appendChild(btn);
+
+      if (!hideChannelLink && v.channel_id && channelName) {
+        const row = document.createElement("div");
+        row.className = "video-item-row";
+        const chBtn = document.createElement("button");
+        chBtn.type = "button";
+        chBtn.className = "channel-link-btn";
+        chBtn.textContent = `频道：${channelName}`;
+        chBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openChannel(v.channel_id, channelName);
+        });
+        row.appendChild(chBtn);
+        li.appendChild(row);
+      }
+
       ul.appendChild(li);
     });
   }
@@ -428,6 +560,145 @@
     }
   }
 
+  function mapChannelTabLabel(tab) {
+    const kind = (tab.kind || "").toLowerCase();
+    const isZh = (state.settings.app_language || "zh-CN").toLowerCase().startsWith("zh");
+    if (!isZh) return tab.title || kind || "Tab";
+    const map = {
+      featured: "首页",
+      videos: "视频",
+      shorts: "短视频",
+      streams: "直播",
+      live: "直播",
+      playlists: "播放列表",
+      releases: "发行",
+      podcasts: "播客",
+      community: "动态",
+    };
+    return map[kind] || tab.title || kind || "分页";
+  }
+
+  function renderChannelTabs() {
+    const bar = document.getElementById("channel-tabs");
+    if (!bar) return;
+    bar.innerHTML = "";
+    (state.channel.tabs || []).forEach((tab) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      const isSelected = state.channel.activeTabParams
+        ? tab.params === state.channel.activeTabParams
+        : !!tab.selected;
+      btn.setAttribute("aria-selected", String(isSelected));
+      btn.textContent = mapChannelTabLabel(tab);
+      btn.addEventListener("click", () => {
+        loadChannelData(state.channel.id, tab.params || null, false);
+      });
+      bar.appendChild(btn);
+    });
+  }
+
+  function syncChannelSubButton() {
+    const btn = document.getElementById("channel-sub-btn");
+    if (!btn || !state.channel.info) return;
+    const isSub = !!state.channel.info.is_subscribed;
+    btn.setAttribute("aria-pressed", String(isSub));
+    btn.textContent = isSub ? "已订阅" : "订阅频道";
+  }
+
+  async function loadChannelData(channelId, tabParams = null, append = false) {
+    const heading = document.getElementById("channel-heading");
+    const metaEl = document.getElementById("channel-meta");
+    const descEl = document.getElementById("channel-description");
+    const statusEl = document.getElementById("channel-status");
+    const ul = document.getElementById("channel-video-list");
+    const loadMore = document.getElementById("channel-load-more-btn");
+
+    statusEl.textContent = append ? "正在加载更多频道视频…" : "正在加载频道…";
+    loadMore.hidden = true;
+    if (!append) {
+      ul.innerHTML = "";
+    }
+
+    try {
+      const res = await callBackend("get_channel", {
+        channelId,
+        tabParams: append ? null : tabParams,
+        continuation: append ? state.channel.continuation : null,
+      });
+
+      if (!append) {
+        state.channel.id = channelId;
+        state.channel.info = res.info || state.channel.info;
+        state.channel.tabs = res.tabs || [];
+        state.channel.activeTabParams = tabParams;
+        state.channel.loaded = true;
+
+        if (state.channel.info) {
+          heading.textContent = state.channel.info.name || channelId;
+          const parts = [];
+          if (state.channel.info.handle) parts.push(state.channel.info.handle);
+          if (state.channel.info.subscribers_text) parts.push(state.channel.info.subscribers_text);
+          if (state.channel.info.video_count_text) parts.push(state.channel.info.video_count_text);
+          metaEl.textContent = parts.join(" · ");
+          if (state.channel.info.description) {
+            descEl.textContent = state.channel.info.description;
+            descEl.hidden = false;
+          } else {
+            descEl.textContent = "";
+            descEl.hidden = true;
+          }
+          syncChannelSubButton();
+        }
+        renderChannelTabs();
+        renderVideoList(ul, res.items || [], "该分页暂无视频。", {
+          sourceView: "channel",
+          hideChannelLink: true,
+        });
+      } else {
+        const existingCount = ul.querySelectorAll("button[data-video-id]").length;
+        renderVideoList(ul, res.items || [], "", {
+          append: true,
+          startIndex: existingCount,
+          sourceView: "channel",
+          hideChannelLink: true,
+        });
+      }
+
+      state.channel.continuation = res.continuation || null;
+      loadMore.hidden = !state.channel.continuation;
+      statusEl.textContent = append
+        ? `已追加 ${(res.items || []).length} 个视频。`
+        : `已加载 ${(res.items || []).length} 个视频。`;
+      announce(statusEl.textContent);
+    } catch (err) {
+      statusEl.textContent = `加载频道失败：${err}`;
+      announce(statusEl.textContent);
+    }
+  }
+
+  async function openChannel(channelId, fallbackName = "") {
+    if (!channelId) {
+      announce("未找到频道 ID。");
+      return;
+    }
+    if (state.currentView !== "channel" && state.currentView !== "watch") {
+      state.channelReturnView = state.currentView;
+    } else if (state.currentView === "watch") {
+      state.channelReturnView = state.previousView || "home";
+    }
+    setView("channel");
+    const heading = document.getElementById("channel-heading");
+    heading.textContent = fallbackName || "正在加载频道…";
+    document.getElementById("channel-meta").textContent = "";
+    document.getElementById("channel-description").hidden = true;
+    document.getElementById("channel-tabs").innerHTML = "";
+    await loadChannelData(channelId, null, false);
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(() => heading.focus?.());
+    }
+  }
+
   async function loadSubscriptions() {
     setView("subscriptions");
     const ul = document.getElementById("subs-list");
@@ -443,9 +714,12 @@
       }
       for (const s of subs) {
         const li = document.createElement("li");
-        li.className = "video-item";
-        const span = document.createElement("span");
-        span.textContent = `${s.name} `;
+        li.className = "video-item video-item-row";
+        const chBtn = document.createElement("button");
+        chBtn.type = "button";
+        chBtn.className = "channel-link-btn";
+        chBtn.textContent = s.name;
+        chBtn.addEventListener("click", () => openChannel(s.channel_id, s.name));
         const unsub = document.createElement("button");
         unsub.type = "button";
         unsub.textContent = "取消订阅";
@@ -454,7 +728,7 @@
           announce(`已取消订阅 ${s.name}`);
           loadSubscriptions();
         });
-        li.append(span, unsub);
+        li.append(chBtn, unsub);
         ul.appendChild(li);
       }
       announce(`已加载 ${subs.length} 个订阅频道。`);
@@ -493,15 +767,6 @@
     }
   }
 
-  function destroyHls() {
-    if (state.hlsInstance) {
-      try {
-        state.hlsInstance.destroy();
-      } catch (_) {}
-      state.hlsInstance = null;
-    }
-  }
-
   function pickStream(info, audioOnly) {
     if (audioOnly) {
       if (info.audio_url) return { url: info.audio_url, mime: info.audio_mime || "audio", kind: "audio" };
@@ -522,6 +787,99 @@
     const url = (picked.url || "").toLowerCase();
     const mime = (picked.mime || "").toLowerCase();
     return kind === "hls" || url.includes(".m3u8") || mime.includes("mpegurl");
+  }
+
+  function attachHlsOrSrc(el, picked, info, options = {}) {
+    const statusFn = options.setStatus || setMediaStatus;
+    const onHlsCreated = options.onHlsCreated || ((h) => { state.hlsInstance = h; });
+    const onDestroyHls = options.onDestroyHls || destroyHls;
+    const autoplay = !!options.autoplay;
+    const isProxied = picked.url.startsWith("http://127.0.0.1");
+    const useHls = isHlsStream(picked);
+    const availSummary = `可用流：audio=${info.audio_url ? "有" : "无"}, muxed=${info.muxed_url ? "有" : "无"}, video=${info.video_url ? "有" : "无"}, hls=${info.hls_url ? "有" : "无"}`;
+    const tryAutoplay = options.tryAutoplay || (() => {});
+
+    if (useHls) {
+      if (window.Hls && window.Hls.isSupported()) {
+        const formatHlsDiag = (data) => {
+          const parts = [];
+          if (data.response && data.response.code) parts.push(`HTTP ${data.response.code}`);
+          const respText = data.response && typeof data.response.text === "string"
+            ? data.response.text.replace(/\s+/g, " ").trim().slice(0, 80)
+            : "";
+          if (respText) parts.push(`resp=${respText}`);
+          if (data.reason) parts.push(`reason=${data.reason}`);
+          if (data.error && data.error.message) parts.push(`err=${data.error.message}`);
+          const rawUrl = (data.context && data.context.url) || (data.frag && data.frag.url) || data.url || "";
+          if (rawUrl) {
+            try {
+              const u = new URL(rawUrl, window.location.href);
+              parts.push(`url=${u.host}${u.pathname}`);
+            } catch (_) {
+              parts.push(`url=${String(rawUrl).split("?")[0].slice(0, 100)}`);
+            }
+          }
+          return parts.length ? `，${parts.join("，")}` : "";
+        };
+
+        const hls = new window.Hls({
+          enableWorker: false,
+          xhrSetup(xhr) {
+            xhr.withCredentials = false;
+          },
+        });
+        onHlsCreated(hls);
+        let networkRetries = 0;
+        let mediaRetries = 0;
+        const maxRetries = 2;
+
+        hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
+          const levelCount = data && Array.isArray(data.levels) ? data.levels.length : 0;
+          statusFn(`HLS 已解析（${levelCount} 个码率档位，${isProxied ? "本地代理" : "直连"}），已就绪…`);
+          applyPlaybackRate(el);
+          tryAutoplay();
+        });
+
+        hls.on(window.Hls.Events.ERROR, (_event, data) => {
+          if (!data || !data.fatal) return;
+          const errType = data.type || "UNKNOWN";
+          const errDetails = data.details || "unknown";
+          const detailSuffix = formatHlsDiag(data);
+
+          if (errType === window.Hls.ErrorTypes.NETWORK_ERROR && networkRetries < maxRetries) {
+            networkRetries += 1;
+            statusFn(`HLS 网络错误（${errDetails}${detailSuffix}），正在第 ${networkRetries}/${maxRetries} 次重试…`);
+            hls.startLoad();
+          } else if (errType === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < maxRetries) {
+            mediaRetries += 1;
+            statusFn(`HLS 媒体错误（${errDetails}${detailSuffix}），正在第 ${mediaRetries}/${maxRetries} 次自动恢复…`);
+            hls.recoverMediaError();
+          } else {
+            const diag = `HLS 致命错误：type=${errType}，details=${errDetails}${detailSuffix}；当前=${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）；${availSummary}。`;
+            statusFn(diag);
+            announce(diag);
+            onDestroyHls();
+          }
+        });
+
+        hls.loadSource(picked.url);
+        hls.attachMedia(el);
+      } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
+        el.autoplay = autoplay;
+        el.src = picked.url;
+        el.addEventListener("loadedmetadata", () => {
+          applyPlaybackRate(el);
+          tryAutoplay();
+        }, { once: true });
+      } else {
+        const msg = `当前 WebView 环境不支持 HLS 播放（hls.js / MSE 不可用，且原生不支持 application/vnd.apple.mpegurl）；${availSummary}。`;
+        statusFn(msg);
+        announce(msg);
+      }
+    } else {
+      el.autoplay = autoplay;
+      el.src = picked.url;
+    }
   }
 
   function buildMediaElement(info, options = {}) {
@@ -549,7 +907,6 @@
     const el = document.createElement(audioOnly ? "audio" : "video");
     el.controls = true;
     el.preload = "auto";
-    // Do NOT set crossOrigin="anonymous" on media elements so playback works reliably even without CORS preflight.
     el.setAttribute("aria-label", audioOnly ? `音频播放：${info.title}` : `视频播放：${info.title}`);
 
     if (info.captions && info.captions.length > 0) {
@@ -567,7 +924,7 @@
     applyPlaybackRate(el);
     let autoplayTriggered = false;
     const tryAutoplay = () => {
-      if (!autoplay || autoplayTriggered) return;
+      if (!autoplay || autoplayTriggered || state.currentView !== "watch") return;
       autoplayTriggered = true;
       el.play().catch((err) => {
         console.debug?.("Autoplay blocked or deferred:", err);
@@ -629,86 +986,368 @@
     container.appendChild(el);
     state.mediaEl = el;
 
-    if (useHls) {
-      if (window.Hls && window.Hls.isSupported()) {
-        const formatHlsDiag = (data) => {
-          const parts = [];
-          if (data.response && data.response.code) parts.push(`HTTP ${data.response.code}`);
-          const respText = data.response && typeof data.response.text === "string"
-            ? data.response.text.replace(/\s+/g, " ").trim().slice(0, 80)
-            : "";
-          if (respText) parts.push(`resp=${respText}`);
-          if (data.reason) parts.push(`reason=${data.reason}`);
-          if (data.error && data.error.message) parts.push(`err=${data.error.message}`);
-          const rawUrl = (data.context && data.context.url) || (data.frag && data.frag.url) || data.url || "";
-          if (rawUrl) {
-            try {
-              const u = new URL(rawUrl, window.location.href);
-              parts.push(`url=${u.host}${u.pathname}`);
-            } catch (_) {
-              parts.push(`url=${String(rawUrl).split("?")[0].slice(0, 100)}`);
-            }
-          }
-          return parts.length ? `，${parts.join("，")}` : "";
-        };
+    attachHlsOrSrc(el, picked, info, {
+      autoplay,
+      setStatus: setMediaStatus,
+      onHlsCreated: (h) => { state.hlsInstance = h; },
+      onDestroyHls: destroyHls,
+      tryAutoplay,
+    });
+  }
 
-        const hls = new window.Hls({
-          enableWorker: false,
-          xhrSetup(xhr) {
-            xhr.withCredentials = false;
-          },
-        });
-        state.hlsInstance = hls;
-        let networkRetries = 0;
-        let mediaRetries = 0;
-        const maxRetries = 2;
+  function highlightActiveItem(listId, activeVideoId) {
+    const ul = document.getElementById(listId);
+    if (!ul) return;
+    ul.querySelectorAll(".video-item").forEach((li) => {
+      const btn = li.querySelector("button[data-video-id]");
+      li.classList.toggle("active-item", !!btn && btn.dataset.videoId === activeVideoId);
+    });
+  }
 
-        hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
-          const levelCount = data && Array.isArray(data.levels) ? data.levels.length : 0;
-          setMediaStatus(`HLS 已解析（${levelCount} 个码率档位，${isProxied ? "本地代理" : "直连"}），已就绪…`);
-          applyPlaybackRate(el);
-          tryAutoplay();
-        });
+  function syncShortsSubButton() {
+    const btn = document.getElementById("shorts-sub-btn");
+    if (!btn) return;
+    const isSub = !!(state.shorts.currentInfo && state.shorts.currentInfo.is_subscribed);
+    btn.setAttribute("aria-pressed", String(isSub));
+    btn.textContent = isSub ? "已订阅" : "订阅频道";
+  }
 
-        hls.on(window.Hls.Events.ERROR, (_event, data) => {
-          if (!data || !data.fatal) return;
-          const errType = data.type || "UNKNOWN";
-          const errDetails = data.details || "unknown";
-          const detailSuffix = formatHlsDiag(data);
+  function renderShortsList() {
+    const ul = document.getElementById("shorts-list");
+    if (!ul) return;
+    renderVideoList(ul, state.shorts.items, "暂无短视频。", {
+      sourceView: "shorts",
+      onSelect: (_v, idx) => {
+        playShortAt(idx);
+      },
+    });
+    const cur = state.shorts.items[state.shorts.index];
+    if (cur) highlightActiveItem("shorts-list", cur.id);
+  }
 
-          if (errType === window.Hls.ErrorTypes.NETWORK_ERROR && networkRetries < maxRetries) {
-            networkRetries += 1;
-            setMediaStatus(`HLS 网络错误（${errDetails}${detailSuffix}），正在第 ${networkRetries}/${maxRetries} 次重试…`);
-            hls.startLoad();
-          } else if (errType === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < maxRetries) {
-            mediaRetries += 1;
-            setMediaStatus(`HLS 媒体错误（${errDetails}${detailSuffix}），正在第 ${mediaRetries}/${maxRetries} 次自动恢复…`);
-            hls.recoverMediaError();
-          } else {
-            const diag = `HLS 致命错误：type=${errType}，details=${errDetails}${detailSuffix}；当前=${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）；${availSummary}。可按 A 切换仅音频/视频模式。`;
-            setMediaStatus(diag);
-            announce(diag);
-            destroyHls();
-          }
-        });
-
-        hls.loadSource(src);
-        hls.attachMedia(el);
-      } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
-        el.autoplay = autoplay;
-        el.src = src;
-        el.addEventListener("loadedmetadata", () => {
-          applyPlaybackRate(el);
-          tryAutoplay();
-        }, { once: true });
+  async function loadShortsFeed(append = false) {
+    const statusEl = document.getElementById("shorts-status");
+    const loadMore = document.getElementById("shorts-load-more-btn");
+    statusEl.textContent = append ? "正在加载更多短视频…" : "正在加载短视频…";
+    loadMore.hidden = true;
+    try {
+      const res = await callBackend("get_shorts_feed", {
+        continuation: append ? state.shorts.continuation : null,
+        seed: null,
+      });
+      const items = res.items || [];
+      state.shorts.continuation = res.continuation || null;
+      state.shorts.loaded = true;
+      if (append) {
+        state.shorts.items = state.shorts.items.concat(items);
       } else {
-        const msg = `当前 WebView 环境不支持 HLS 播放（hls.js / MSE 不可用，且原生不支持 application/vnd.apple.mpegurl）；${availSummary}。`;
-        setMediaStatus(msg);
-        announce(msg);
+        state.shorts.items = items;
+        state.shorts.index = -1;
       }
+      renderShortsList();
+      loadMore.hidden = !state.shorts.continuation;
+      statusEl.textContent = append
+        ? `已追加 ${items.length} 条短视频，共 ${state.shorts.items.length} 条。`
+        : `已加载 ${state.shorts.items.length} 条短视频。`;
+      announce(statusEl.textContent);
+      if (!append && state.shorts.items.length > 0 && state.currentView === "shorts") {
+        await playShortAt(0);
+      }
+    } catch (err) {
+      statusEl.textContent = `加载短视频失败：${err}`;
+      announce(statusEl.textContent);
+    }
+  }
+
+  async function playShortAt(idx) {
+    if (idx < 0 || idx >= state.shorts.items.length) return;
+    destroyShortsMedia();
+    const myToken = state.shorts.loadToken;
+    state.shorts.index = idx;
+    const item = state.shorts.items[idx];
+    recordLastOpened("shorts", item.id, idx);
+    highlightActiveItem("shorts-list", item.id);
+
+    const titleEl = document.getElementById("shorts-title");
+    const metaEl = document.getElementById("shorts-meta");
+    const container = document.getElementById("shorts-media-container");
+    const setShortStatus = (msg) => setStatusBox("shorts-media-status", msg);
+
+    titleEl.textContent = `正在加载：${item.title || item.id}`;
+    metaEl.textContent = "";
+    setShortStatus("");
+
+    try {
+      const info = await callBackend("get_video_info", { videoId: item.id });
+      if (state.currentView !== "shorts" || state.shorts.loadToken !== myToken) {
+        return;
+      }
+      state.shorts.currentInfo = info;
+      titleEl.textContent = info.title || item.title || item.id;
+
+      const parts = [info.author];
+      if (info.views_text) parts.push(info.views_text);
+      if (info.likes_text) parts.push(`赞 ${info.likes_text}`);
+      if (info.dislikes_text) parts.push(`踩 ${info.dislikes_text}`);
+      metaEl.textContent = parts.filter(Boolean).join(" · ");
+      syncShortsSubButton();
+
+      const picked = pickStream(info, false);
+      if (!picked || !picked.url) {
+        setShortStatus("未找到可播放的短视频流地址。");
+        return;
+      }
+      const el = document.createElement("video");
+      el.controls = true;
+      el.preload = "auto";
+      el.volume = Math.max(0, Math.min(1, (state.settings.volume ?? 100) / 100));
+      el.setAttribute("aria-label", `短视频播放：${info.title}`);
+      applyPlaybackRate(el);
+
+      let autoplayTriggered = false;
+      const tryAutoplay = () => {
+        if (autoplayTriggered || state.currentView !== "shorts" || state.shorts.loadToken !== myToken) return;
+        autoplayTriggered = true;
+        el.play().catch(() => {});
+      };
+
+      el.addEventListener("loadedmetadata", () => {
+        applyPlaybackRate(el);
+        setShortStatus(`已就绪：${picked.kind}（${picked.mime}）`);
+        if (!isHlsStream(picked)) tryAutoplay();
+      });
+      el.addEventListener("ended", () => {
+        if (state.shorts.autoAdvance && state.currentView === "shorts") {
+          nextShort();
+        }
+      });
+      el.addEventListener("error", () => {
+        setShortStatus("短视频播放失败，可按 J 跳过或点击“打开完整播放页”。");
+      });
+
+      container.innerHTML = "";
+      container.appendChild(el);
+      state.shorts.mediaEl = el;
+      attachHlsOrSrc(el, picked, info, {
+        autoplay: true,
+        setStatus: setShortStatus,
+        onHlsCreated: (h) => { state.shorts.hlsInstance = h; },
+        onDestroyHls: () => { state.shorts.hlsInstance = destroyHlsInstance(state.shorts.hlsInstance); },
+        tryAutoplay,
+      });
+      announce(`正在播放第 ${idx + 1} 条短视频：${info.title}`);
+    } catch (err) {
+      if (state.shorts.loadToken === myToken) {
+        titleEl.textContent = `加载失败：${err}`;
+        setShortStatus(`获取短视频信息失败：${err}`);
+        announce(titleEl.textContent);
+      }
+    }
+  }
+
+  function prevShort() {
+    if (state.shorts.items.length === 0) return;
+    if (state.shorts.index > 0) {
+      playShortAt(state.shorts.index - 1);
     } else {
-      el.autoplay = autoplay;
-      el.src = src;
+      announce("已经是第一条短视频。");
+    }
+  }
+
+  function nextShort() {
+    if (state.shorts.items.length === 0) return;
+    if (state.shorts.index + 1 < state.shorts.items.length) {
+      playShortAt(state.shorts.index + 1);
+    } else if (state.shorts.continuation) {
+      loadShortsFeed(true).then(() => {
+        if (state.shorts.index + 1 < state.shorts.items.length && state.currentView === "shorts") {
+          playShortAt(state.shorts.index + 1);
+        }
+      });
+    } else {
+      announce("已经是最后一条短视频。");
+    }
+  }
+
+  async function openShorts() {
+    setView("shorts");
+    if (!state.shorts.loaded || state.shorts.items.length === 0) {
+      await loadShortsFeed(false);
+    } else if (state.shorts.index >= 0) {
+      await playShortAt(state.shorts.index);
+    }
+  }
+
+  function renderMusicList() {
+    const ul = document.getElementById("music-list");
+    if (!ul) return;
+    renderVideoList(ul, state.music.items, "暂无音乐曲目。", {
+      sourceView: "music",
+      onSelect: (_v, idx) => {
+        playMusicAt(idx);
+      },
+    });
+    const cur = state.music.items[state.music.index];
+    if (cur) highlightActiveItem("music-list", cur.id);
+  }
+
+  async function loadMusicRecommendations() {
+    const statusEl = document.getElementById("music-status");
+    const loadMore = document.getElementById("music-load-more-btn");
+    statusEl.textContent = "正在加载推荐音乐…";
+    loadMore.hidden = true;
+    state.music.query = "";
+    state.music.continuation = null;
+    try {
+      const res = await callBackend("search_videos", { query: "music official audio", continuation: null });
+      const items = (res && res.items && res.items.length > 0)
+        ? res.items
+        : await callBackend("get_home_or_feed");
+      state.music.items = items || [];
+      state.music.continuation = (res && res.continuation) || null;
+      state.music.loaded = true;
+      renderMusicList();
+      loadMore.hidden = !state.music.continuation;
+      statusEl.textContent = `已加载 ${state.music.items.length} 首曲目（仅音频模式）。`;
+      announce(statusEl.textContent);
+    } catch (err) {
+      statusEl.textContent = `加载音乐失败：${err}`;
+      announce(statusEl.textContent);
+    }
+  }
+
+  async function searchMusic(query, append = false) {
+    const q = (query || "").trim();
+    if (!q && !append) {
+      await loadMusicRecommendations();
+      return;
+    }
+    const statusEl = document.getElementById("music-status");
+    const loadMore = document.getElementById("music-load-more-btn");
+    statusEl.textContent = append ? "正在加载更多曲目…" : `正在搜索音乐：${q}…`;
+    try {
+      const res = await callBackend("search_videos", {
+        query: q,
+        continuation: append ? state.music.continuation : null,
+      });
+      state.music.query = q;
+      state.music.continuation = res.continuation || null;
+      state.music.loaded = true;
+      if (append) {
+        state.music.items = state.music.items.concat(res.items || []);
+      } else {
+        state.music.items = res.items || [];
+        state.music.index = -1;
+      }
+      renderMusicList();
+      loadMore.hidden = !state.music.continuation;
+      statusEl.textContent = append
+        ? `已追加 ${(res.items || []).length} 首曲目。`
+        : `找到 ${state.music.items.length} 首曲目。`;
+      announce(statusEl.textContent);
+    } catch (err) {
+      statusEl.textContent = `搜索音乐失败：${err}`;
+      announce(statusEl.textContent);
+    }
+  }
+
+  async function playMusicAt(idx) {
+    if (idx < 0 || idx >= state.music.items.length) return;
+    destroyMusicMedia();
+    const myToken = state.music.loadToken;
+    state.music.index = idx;
+    const item = state.music.items[idx];
+    recordLastOpened("music", item.id, idx);
+    highlightActiveItem("music-list", item.id);
+
+    const nowEl = document.getElementById("music-now-playing");
+    const metaEl = document.getElementById("music-meta");
+    const container = document.getElementById("music-media-container");
+    const setMusicStatus = (msg) => setStatusBox("music-media-status", msg);
+
+    nowEl.textContent = `正在加载：${item.title || item.id}`;
+    metaEl.textContent = "";
+    setMusicStatus("");
+
+    try {
+      const info = await callBackend("get_video_info", { videoId: item.id });
+      if (state.music.loadToken !== myToken) return;
+      state.music.currentInfo = info;
+      nowEl.textContent = info.title || item.title || item.id;
+      const parts = [info.author];
+      if (info.duration_secs > 0) parts.push(formatTime(info.duration_secs));
+      if (info.views_text) parts.push(info.views_text);
+      metaEl.textContent = parts.filter(Boolean).join(" · ");
+
+      const picked = pickStream(info, true);
+      if (!picked || !picked.url) {
+        setMusicStatus("未找到可播放的音频流地址。");
+        return;
+      }
+      const el = document.createElement("audio");
+      el.controls = true;
+      el.preload = "auto";
+      el.volume = Math.max(0, Math.min(1, (state.settings.volume ?? 100) / 100));
+      el.setAttribute("aria-label", `音频播放：${info.title}`);
+      applyPlaybackRate(el);
+
+      let autoplayTriggered = false;
+      const tryAutoplay = () => {
+        if (autoplayTriggered || state.music.loadToken !== myToken) return;
+        autoplayTriggered = true;
+        el.play().catch(() => {});
+      };
+
+      el.addEventListener("loadedmetadata", () => {
+        applyPlaybackRate(el);
+        setMusicStatus(`音频已就绪：${picked.kind}（${picked.mime}）`);
+        if (!isHlsStream(picked)) tryAutoplay();
+      });
+      el.addEventListener("ended", () => {
+        if (state.music.index + 1 < state.music.items.length) {
+          playMusicAt(state.music.index + 1);
+        }
+      });
+      el.addEventListener("error", () => {
+        setMusicStatus("音频播放失败，可尝试下一首或打开完整播放页。");
+      });
+
+      container.innerHTML = "";
+      container.appendChild(el);
+      state.music.mediaEl = el;
+      attachHlsOrSrc(el, picked, info, {
+        autoplay: true,
+        setStatus: setMusicStatus,
+        onHlsCreated: (h) => { state.music.hlsInstance = h; },
+        onDestroyHls: () => { state.music.hlsInstance = destroyHlsInstance(state.music.hlsInstance); },
+        tryAutoplay,
+      });
+      announce(`正在播放音乐：${info.title}`);
+    } catch (err) {
+      if (state.music.loadToken === myToken) {
+        nowEl.textContent = `加载失败：${err}`;
+        setMusicStatus(`获取音频失败：${err}`);
+        announce(nowEl.textContent);
+      }
+    }
+  }
+
+  function prevMusic() {
+    if (state.music.items.length === 0) return;
+    if (state.music.index > 0) playMusicAt(state.music.index - 1);
+    else announce("已经是第一首。");
+  }
+
+  function nextMusic() {
+    if (state.music.items.length === 0) return;
+    if (state.music.index + 1 < state.music.items.length) playMusicAt(state.music.index + 1);
+    else announce("已经是最后一首。");
+  }
+
+  async function openMusic() {
+    setView("music");
+    if (!state.music.loaded || state.music.items.length === 0) {
+      await loadMusicRecommendations();
     }
   }
 
@@ -768,13 +1407,15 @@
     syncSpeedControl();
     setView("watch");
     const titleEl = document.getElementById("watch-title");
-    const metaEl = document.getElementById("watch-meta");
+    const chBtn = document.getElementById("watch-channel-btn");
+    const metaTextEl = document.getElementById("watch-meta-text");
     const descEl = document.getElementById("watch-description");
     const notice = document.getElementById("sponsor-notice");
     notice.hidden = true;
     setMediaStatus("");
     titleEl.textContent = "正在加载视频…";
-    metaEl.textContent = "";
+    if (chBtn) chBtn.hidden = true;
+    if (metaTextEl) metaTextEl.textContent = "";
     descEl.textContent = "";
     document.getElementById("comments-list").innerHTML = "";
     document.getElementById("more-comments-btn").hidden = true;
@@ -789,12 +1430,20 @@
       titleEl.textContent = info.title;
       titleEl.focus?.();
 
-      const parts = [info.author];
+      if (chBtn && info.channel_id && info.author) {
+        chBtn.textContent = info.author;
+        chBtn.hidden = false;
+      } else if (chBtn) {
+        chBtn.hidden = true;
+      }
+
+      const parts = [];
+      if (!info.channel_id && info.author) parts.push(info.author);
       if (info.views_text) parts.push(info.views_text);
       if (info.date_text) parts.push(info.date_text);
       if (info.likes_text) parts.push(`赞 ${info.likes_text}`);
       if (info.dislikes_text) parts.push(`踩 ${info.dislikes_text}`);
-      metaEl.textContent = parts.filter(Boolean).join(" · ");
+      if (metaTextEl) metaTextEl.textContent = parts.filter(Boolean).join(" · ");
       descEl.textContent = info.description || "无简介。";
 
       const subBtn = document.getElementById("sub-toggle-btn");
@@ -1148,12 +1797,120 @@
     });
 
     document.getElementById("nav-home").addEventListener("click", loadHome);
+    document.getElementById("nav-shorts").addEventListener("click", openShorts);
+    document.getElementById("nav-music").addEventListener("click", openMusic);
     document.getElementById("nav-subs").addEventListener("click", loadSubscriptions);
     document.getElementById("nav-history").addEventListener("click", loadHistory);
     document.getElementById("nav-settings").addEventListener("click", () => {
       populateSettingsForm();
       refreshAuthStatus();
       setView("settings");
+    });
+
+    // Channel view events
+    document.getElementById("channel-back-btn").addEventListener("click", returnFromChannel);
+    document.getElementById("channel-load-more-btn").addEventListener("click", () => {
+      if (state.channel.id && state.channel.continuation) {
+        loadChannelData(state.channel.id, null, true);
+      }
+    });
+    document.getElementById("channel-sub-btn").addEventListener("click", async () => {
+      const info = state.channel.info;
+      if (!info || !info.id) return;
+      if (info.is_subscribed) {
+        await callBackend("unsubscribe", { channelId: info.id });
+        info.is_subscribed = false;
+        announce(`已取消订阅 ${info.name}`);
+      } else {
+        await callBackend("subscribe", { channelId: info.id, name: info.name, avatar: info.avatar || null });
+        info.is_subscribed = true;
+        announce(`已订阅 ${info.name}`);
+      }
+      syncChannelSubButton();
+    });
+    document.getElementById("watch-channel-btn").addEventListener("click", () => {
+      if (state.currentVideo && state.currentVideo.channel_id) {
+        openChannel(state.currentVideo.channel_id, state.currentVideo.author || "");
+      }
+    });
+
+    // Shorts view events
+    document.getElementById("shorts-refresh-btn").addEventListener("click", () => loadShortsFeed(false));
+    document.getElementById("shorts-load-more-btn").addEventListener("click", () => loadShortsFeed(true));
+    document.getElementById("shorts-play-pause-btn").addEventListener("click", () => {
+      const el = state.shorts.mediaEl;
+      if (!el) return;
+      if (el.paused) el.play().catch(() => {});
+      else el.pause();
+    });
+    document.getElementById("shorts-mute-btn").addEventListener("click", () => {
+      const el = state.shorts.mediaEl;
+      if (!el) return;
+      el.muted = !el.muted;
+      document.getElementById("shorts-mute-btn").setAttribute("aria-pressed", String(el.muted));
+      announce(el.muted ? "短视频已静音" : "短视频已取消静音");
+    });
+    document.getElementById("shorts-prev-btn").addEventListener("click", prevShort);
+    document.getElementById("shorts-next-btn").addEventListener("click", nextShort);
+    document.getElementById("shorts-auto-advance-btn").addEventListener("click", () => {
+      state.shorts.autoAdvance = !state.shorts.autoAdvance;
+      const btn = document.getElementById("shorts-auto-advance-btn");
+      btn.setAttribute("aria-pressed", String(state.shorts.autoAdvance));
+      btn.textContent = state.shorts.autoAdvance ? "播完自动下一条：开" : "播完自动下一条：关";
+      announce(btn.textContent);
+    });
+    document.getElementById("shorts-sub-btn").addEventListener("click", async () => {
+      const info = state.shorts.currentInfo;
+      if (!info || !info.channel_id) return;
+      if (info.is_subscribed) {
+        await callBackend("unsubscribe", { channelId: info.channel_id });
+        info.is_subscribed = false;
+        announce(`已取消订阅 ${info.author}`);
+      } else {
+        await callBackend("subscribe", { channelId: info.channel_id, name: info.author, avatar: null });
+        info.is_subscribed = true;
+        announce(`已订阅 ${info.author}`);
+      }
+      syncShortsSubButton();
+    });
+    document.getElementById("shorts-open-watch-btn").addEventListener("click", () => {
+      const cur = state.shorts.items[state.shorts.index];
+      if (cur) {
+        recordLastOpened("shorts", cur.id, state.shorts.index);
+        openVideo(cur.id);
+      }
+    });
+
+    // Music view events
+    document.getElementById("music-refresh-btn").addEventListener("click", loadMusicRecommendations);
+    document.getElementById("music-search-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      searchMusic(document.getElementById("music-search-input").value, false);
+    });
+    document.getElementById("music-load-more-btn").addEventListener("click", () => {
+      searchMusic(state.music.query, true);
+    });
+    document.getElementById("music-prev-btn").addEventListener("click", prevMusic);
+    document.getElementById("music-next-btn").addEventListener("click", nextMusic);
+    document.getElementById("music-play-pause-btn").addEventListener("click", () => {
+      const el = state.music.mediaEl;
+      if (!el) return;
+      if (el.paused) el.play().catch(() => {});
+      else el.pause();
+    });
+    document.getElementById("music-mute-btn").addEventListener("click", () => {
+      const el = state.music.mediaEl;
+      if (!el) return;
+      el.muted = !el.muted;
+      document.getElementById("music-mute-btn").setAttribute("aria-pressed", String(el.muted));
+      announce(el.muted ? "音乐已静音" : "音乐已取消静音");
+    });
+    document.getElementById("music-open-watch-btn").addEventListener("click", () => {
+      const cur = state.music.items[state.music.index];
+      if (cur) {
+        recordLastOpened("music", cur.id, state.music.index);
+        openVideo(cur.id);
+      }
     });
 
     document.getElementById("import-sub-btn").addEventListener("click", handleImportSubscriptions);
@@ -1199,6 +1956,8 @@
     document.getElementById("speed-select").addEventListener("change", (e) => {
       const rate = savePlaybackRate(parseFloat(e.target.value) || 1.0);
       applyPlaybackRate(state.mediaEl);
+      applyPlaybackRate(state.shorts.mediaEl);
+      applyPlaybackRate(state.music.mediaEl);
       announce(`播放速度已设为 ${rate} 倍`);
     });
 
@@ -1219,6 +1978,8 @@
       state.settings.volume = pct;
       e.target.setAttribute("aria-valuetext", `${pct}%`);
       if (state.mediaEl) state.mediaEl.volume = pct / 100;
+      if (state.shorts.mediaEl) state.shorts.mediaEl.volume = pct / 100;
+      if (state.music.mediaEl) state.music.mediaEl.volume = pct / 100;
     });
 
     document.getElementById("load-comments-btn").addEventListener("click", () => loadComments(false));
@@ -1262,12 +2023,67 @@
         document.getElementById("search-input").focus();
         return;
       }
-      if (e.key === "Escape" && state.currentView === "watch") {
-        e.preventDefault();
-        returnFromWatch();
+      if (e.key === "Escape") {
+        if (state.currentView === "watch") {
+          e.preventDefault();
+          returnFromWatch();
+          return;
+        }
+        if (state.currentView === "channel") {
+          e.preventDefault();
+          returnFromChannel();
+          return;
+        }
+      }
+      if (typing) return;
+
+      if (state.currentView === "shorts") {
+        if (e.key === " ") {
+          e.preventDefault();
+          const el = state.shorts.mediaEl;
+          if (el) {
+            if (el.paused) el.play().catch(() => {});
+            else el.pause();
+          }
+        } else if (e.key === "j" || e.key === "J") {
+          e.preventDefault();
+          nextShort();
+        } else if (e.key === "k" || e.key === "K") {
+          e.preventDefault();
+          prevShort();
+        } else if (e.key === "m" || e.key === "M") {
+          e.preventDefault();
+          const el = state.shorts.mediaEl;
+          if (el) {
+            el.muted = !el.muted;
+            document.getElementById("shorts-mute-btn").setAttribute("aria-pressed", String(el.muted));
+            announce(el.muted ? "短视频已静音" : "短视频已取消静音");
+          }
+        }
         return;
       }
-      if (typing || state.currentView !== "watch") return;
+
+      if (state.currentView === "music") {
+        if (e.key === " ") {
+          e.preventDefault();
+          const el = state.music.mediaEl;
+          if (el) {
+            if (el.paused) el.play().catch(() => {});
+            else el.pause();
+          }
+        } else if (e.key === "m" || e.key === "M") {
+          e.preventDefault();
+          const el = state.music.mediaEl;
+          if (el) {
+            el.muted = !el.muted;
+            document.getElementById("music-mute-btn").setAttribute("aria-pressed", String(el.muted));
+            announce(el.muted ? "音乐已静音" : "音乐已取消静音");
+          }
+        }
+        return;
+      }
+
+      if (state.currentView !== "watch") return;
 
       const step = state.settings.seek_step || 10;
       if (e.key === " " || e.key === "k" || e.key === "K") {

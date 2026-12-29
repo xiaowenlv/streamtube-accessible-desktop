@@ -27,6 +27,8 @@ pub fn run() {
             commands::get_home_or_feed,
             commands::get_video_info,
             commands::get_comments,
+            commands::get_channel,
+            commands::get_shorts_feed,
             commands::get_subscriptions,
             commands::subscribe,
             commands::unsubscribe,

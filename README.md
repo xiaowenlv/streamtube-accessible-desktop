@@ -26,11 +26,15 @@ The Rust backend modules under `src-tauri/src/` (`api/`, `store.rs`, `feed.rs`, 
 - Built-in SponsorBlock auto-skip, DeArrow titles, Return YouTube Dislike counts, chapters, description, comments, subscriptions, and watch history.
 - High-contrast light/dark theme following system preferences.
 
-## Build (Windows)
+## Build (Windows Portable)
 
 ```powershell
+python scripts/fetch_upstream.py
+python scripts/gen_icons.py
 cargo install tauri-cli --version "^2"
-cargo tauri build --bundles nsis
+cargo tauri build --no-bundle
 ```
 
-Automated builds run on `windows-latest` via `.github/workflows/build-windows.yml` and upload both the standalone `.exe` and the NSIS installer as workflow artifacts.
+The release executable is built at `src-tauri/target/release/streamtube-accessible-desktop.exe`.
+
+Automated CI builds (`ci/build-windows.yml`, copy to `.github/workflows/build-windows.yml`) run on `windows-latest` and package the release `.exe`, `LICENSE`, and `PORTABLE_NOTE.txt` into a single portable green ZIP artifact: `StreamTube-Accessible-Windows-Portable.zip` (no installer). Requires the Microsoft Edge WebView2 Runtime on Windows.

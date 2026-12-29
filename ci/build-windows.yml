@@ -1,0 +1,59 @@
+name: Build Windows
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch pinned upstream Stream-Tube-Desktop backend modules
+        shell: pwsh
+        run: python scripts/fetch_upstream.py
+
+      - name: Generate valid Tauri v2 icons
+        shell: pwsh
+        run: python scripts/gen_icons.py
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@cargo-binstall
+
+      - name: Install tauri-cli v2
+        shell: pwsh
+        run: cargo binstall --no-confirm tauri-cli@^2
+
+      - name: Build Windows executable and NSIS installer
+        shell: pwsh
+        run: cargo tauri build --bundles nsis
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: streamtube-accessible-windows
+          if-no-files-found: warn
+          path: |
+            src-tauri/target/release/streamtube-accessible-desktop.exe
+            src-tauri/target/release/bundle/nsis/*.exe

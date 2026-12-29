@@ -40,6 +40,7 @@
     authPollTimer: null,
     authDeviceCode: null,
     authPollInterval: 5,
+    lastOpened: {},
   };
 
   const PLAYBACK_RATE_KEY = "streamtube_playback_rate";
@@ -200,8 +201,103 @@
     return parts.join(" ");
   }
 
+  function getViewSection(viewName) {
+    if (viewName === "search") return views.home;
+    if (viewName === "subs") return views.subscriptions;
+    return views[viewName] || null;
+  }
+
+  function getViewHeading(viewName) {
+    const idMap = {
+      home: "list-heading",
+      search: "list-heading",
+      subscriptions: "subs-heading",
+      subs: "subs-heading",
+      history: "history-heading",
+      channel: "channel-heading",
+      shorts: "shorts-heading",
+      music: "music-heading",
+      settings: "settings-heading",
+      watch: "watch-title",
+    };
+    const id = idMap[viewName];
+    return id ? document.getElementById(id) : null;
+  }
+
+  function getListContainerForView(viewName) {
+    const idMap = {
+      home: "video-list",
+      search: "video-list",
+      subscriptions: "subs-list",
+      subs: "subs-list",
+      history: "history-list",
+      channel: "channel-video-list",
+      shorts: "shorts-list",
+      music: "music-list",
+    };
+    const id = idMap[viewName];
+    return id ? document.getElementById(id) : null;
+  }
+
+  function recordLastOpened(viewName, videoId, index) {
+    if (!viewName || viewName === "watch") return;
+    state.lastOpened[viewName] = {
+      videoId: videoId || "",
+      index: Number.isInteger(index) ? index : -1,
+      scrollY: window.scrollY || window.pageYOffset || 0,
+    };
+  }
+
+  function restoreLastOpenedFocus(viewName) {
+    const saved = state.lastOpened[viewName];
+    const targetScrollY = saved && Number.isFinite(saved.scrollY) ? saved.scrollY : 0;
+    window.scrollTo(0, targetScrollY);
+
+    const applyFocus = () => {
+      const container = getListContainerForView(viewName) || getViewSection(viewName);
+      let target = null;
+      if (container && saved && saved.videoId) {
+        const buttons = Array.from(container.querySelectorAll("button[data-video-id]"));
+        target = buttons.find((b) => b.dataset.videoId === saved.videoId) || null;
+        if (!target && Number.isInteger(saved.index) && saved.index >= 0 && saved.index < buttons.length) {
+          target = buttons[saved.index];
+        }
+      }
+      if (!target) {
+        target = getViewHeading(viewName);
+        if (target && !target.hasAttribute("tabindex")) {
+          target.setAttribute("tabindex", "-1");
+        }
+      }
+      if (target) {
+        try {
+          target.scrollIntoView({ block: "center" });
+        } catch (_) {}
+        try {
+          target.focus({ preventScroll: true });
+        } catch (_) {
+          try { target.focus(); } catch (_) {}
+        }
+      }
+    };
+
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(applyFocus);
+    } else {
+      setTimeout(applyFocus, 0);
+    }
+  }
+
+  function returnFromWatch() {
+    const targetView = state.previousView || "home";
+    setView(targetView);
+    restoreLastOpenedFocus(targetView);
+  }
+
   function setView(name) {
-    if (state.currentView !== "watch") {
+    if (state.currentView !== "watch" && name === "watch") {
+      state.previousView = state.currentView;
+    } else if (state.currentView !== "watch" && state.currentView !== name) {
       state.previousView = state.currentView;
     }
     state.currentView = name;
@@ -224,21 +320,28 @@
     return invoke(cmd, args);
   }
 
-  function renderVideoList(ul, videos, emptyMsg) {
-    ul.innerHTML = "";
+  function renderVideoList(ul, videos, emptyMsg, options = {}) {
+    const startIndex = Number.isInteger(options.startIndex) ? options.startIndex : 0;
+    const sourceView = options.sourceView || null;
+    if (!options.append) ul.innerHTML = "";
     if (!videos || videos.length === 0) {
-      const li = document.createElement("li");
-      li.className = "status-text";
-      li.textContent = emptyMsg || "暂无视频。";
-      ul.appendChild(li);
+      if (!options.append) {
+        const li = document.createElement("li");
+        li.className = "status-text";
+        li.textContent = emptyMsg || "暂无视频。";
+        ul.appendChild(li);
+      }
       return;
     }
-    for (const v of videos) {
+    videos.forEach((v, idx) => {
+      const itemIndex = startIndex + idx;
       const li = document.createElement("li");
       li.className = "video-item";
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "video-open";
+      btn.dataset.videoId = v.id;
+      btn.dataset.videoIndex = String(itemIndex);
       const title = document.createElement("span");
       title.className = "video-title";
       title.textContent = v.title || v.id;
@@ -252,10 +355,14 @@
       if (v.published_text) parts.push(v.published_text);
       meta.textContent = parts.join(" · ");
       btn.append(title, meta);
-      btn.addEventListener("click", () => openVideo(v.id));
+      btn.addEventListener("click", () => {
+        const viewKey = sourceView || (state.currentView !== "watch" ? state.currentView : state.previousView);
+        recordLastOpened(viewKey, v.id, itemIndex);
+        openVideo(v.id);
+      });
       li.appendChild(btn);
       ul.appendChild(li);
-    }
+    });
   }
 
   async function loadHome() {
@@ -271,7 +378,7 @@
     state.searchContinuation = null;
     try {
       const videos = await callBackend("get_home_or_feed");
-      renderVideoList(ul, videos, "暂无可显示的视频。");
+      renderVideoList(ul, videos, "暂无可显示的视频。", { sourceView: "home" });
       status.textContent = `已加载 ${videos.length} 个视频。`;
       announce(status.textContent);
     } catch (err) {
@@ -305,13 +412,10 @@
       state.searchQuery = q;
       state.searchContinuation = res.continuation || null;
       if (!append) {
-        renderVideoList(ul, res.items, "没有找到相关视频。");
+        renderVideoList(ul, res.items, "没有找到相关视频。", { sourceView: "home" });
       } else {
-        const frag = document.createDocumentFragment();
-        const tmp = document.createElement("ul");
-        renderVideoList(tmp, res.items, "");
-        while (tmp.firstChild) frag.appendChild(tmp.firstChild);
-        ul.appendChild(frag);
+        const existingCount = ul.querySelectorAll("button[data-video-id]").length;
+        renderVideoList(ul, res.items, "", { append: true, startIndex: existingCount, sourceView: "home" });
       }
       loadMore.hidden = !state.searchContinuation;
       status.textContent = append
@@ -367,7 +471,8 @@
       renderVideoList(
         ul,
         entries.map((e) => e.video),
-        "暂无观看历史。"
+        "暂无观看历史。",
+        { sourceView: "history" }
       );
       announce(`已加载 ${entries.length} 条观看历史。`);
     } catch (err) {
@@ -1064,9 +1169,7 @@
       if (code && code.textContent) copyText(code.textContent.trim(), "授权码");
     });
 
-    document.getElementById("back-btn").addEventListener("click", () => {
-      setView(state.previousView || "home");
-    });
+    document.getElementById("back-btn").addEventListener("click", returnFromWatch);
 
     document.getElementById("sub-toggle-btn").addEventListener("click", async () => {
       if (!state.currentVideo) return;
@@ -1161,7 +1264,7 @@
       }
       if (e.key === "Escape" && state.currentView === "watch") {
         e.preventDefault();
-        setView(state.previousView || "home");
+        returnFromWatch();
         return;
       }
       if (typing || state.currentView !== "watch") return;

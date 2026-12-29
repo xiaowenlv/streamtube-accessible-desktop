@@ -112,7 +112,7 @@
       const meta = document.createElement("span");
       meta.className = "video-meta";
       const parts = [];
-      if (v.channel) parts.push(v.channel);
+      if (v.channel_name || v.channel) parts.push(v.channel_name || v.channel);
       if (v.duration_secs > 0) parts.push(formatTime(v.duration_secs));
       if (v.is_live) parts.push("直播");
       if (v.views_text) parts.push(v.views_text);

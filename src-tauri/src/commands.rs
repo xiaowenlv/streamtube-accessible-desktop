@@ -464,11 +464,11 @@ pub async fn get_video_info(
         let hist_item = VideoItem {
             id: video_id.clone(),
             title: title.clone(),
-            channel: author.clone(),
-            channel_id: channel_id.clone(),
-            duration_secs: stream_info.length_secs,
-            views_text: watch.views_text.clone(),
-            published_text: watch.date_text.clone(),
+            channel_name: author.clone(),
+            channel_id: Some(channel_id.clone()).filter(|s| !s.is_empty()),
+            duration_secs: Some(stream_info.length_secs),
+            views_text: Some(watch.views_text.clone()).filter(|s| !s.is_empty()),
+            published_text: Some(watch.date_text.clone()).filter(|s| !s.is_empty()),
             thumbnail: innertube::default_thumb(&video_id),
             is_live: watch.is_live || stream_info.is_live,
             ..Default::default()
@@ -524,7 +524,7 @@ pub async fn get_comments(token: String) -> Result<CommentPageDto, String> {
         let page = innertube::comments(&token).map_err(|e| e.to_string())?;
         Ok(CommentPageDto {
             items: page
-                .items
+                .comments
                 .into_iter()
                 .map(|c| CommentDto {
                     id: c.id,

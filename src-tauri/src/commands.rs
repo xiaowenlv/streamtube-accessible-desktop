@@ -1,8 +1,10 @@
+use crate::api::auth;
 use crate::api::innertube::{self, SearchFilter};
 use crate::api::services::{self, Segment};
 use crate::api::streams;
 use crate::api::types::{CaptionTrack, Item, VideoItem};
 use crate::feed;
+use crate::import;
 use crate::i18n::{self, AppLanguage};
 use crate::player::proxy;
 use crate::recommend;
@@ -14,6 +16,7 @@ use serde_json::Value;
 #[derive(Default)]
 pub struct AppState {
     pub last_video_id: Mutex<Option<String>>,
+    pub pending_login: Mutex<Option<auth::DeviceCode>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -593,4 +596,240 @@ pub fn get_history(query: Option<String>, limit: Option<usize>) -> Vec<HistoryEn
 pub fn save_progress(video_id: String, progress: f64, duration: f64) -> bool {
     store::history_progress(&video_id, progress, duration);
     true
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ImportResultDto {
+    pub format: String,
+    pub subscriptions: usize,
+    pub history: usize,
+    pub playlists: usize,
+    pub playlist_videos: usize,
+    pub message: String,
+}
+
+fn detect_import_format(filename: &str, content: &str) -> &'static str {
+    let trimmed = content.trim_start_matches('\u{feff}').trim_start();
+    let lower_name = filename.to_ascii_lowercase();
+    if trimmed.starts_with("<?xml")
+        || trimmed.starts_with("<opml")
+        || lower_name.ends_with(".opml")
+        || lower_name.ends_with(".xml")
+    {
+        return "OPML";
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if v.get("streamtube").is_some() || v.get("ferrotube").is_some() {
+                return "Stream Tube 备份 JSON";
+            }
+            if v.get("_id").is_none() && v.get("subscriptions").and_then(Value::as_array).is_some() {
+                return "NewPipe JSON";
+            }
+            if v.is_array() {
+                return "YouTube Takeout watch-history.json / FreeTube 列表";
+            }
+            return "FreeTube / JSON";
+        }
+        return "FreeTube .db (NDJSON)";
+    }
+    let header = trimmed.lines().next().unwrap_or_default().to_ascii_lowercase();
+    if header.contains("channel") || lower_name.ends_with(".csv") {
+        return "YouTube Takeout CSV";
+    }
+    "未知格式"
+}
+
+#[tauri::command]
+pub async fn import_subscriptions_content(
+    filename: String,
+    content: String,
+) -> Result<ImportResultDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let format = detect_import_format(&filename, &content).to_string();
+        let ext = std::path::Path::new(&filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty() && e.len() <= 8 && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap_or("txt");
+        let tmp_name = format!(
+            "streamtube-import-{}-{}.{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            ext
+        );
+        let tmp_path = std::env::temp_dir().join(tmp_name);
+        std::fs::write(&tmp_path, content.as_bytes())
+            .map_err(|e| format!("写入临时文件失败：{e}"))?;
+        let res = import::import_file(&tmp_path);
+        let _ = std::fs::remove_file(&tmp_path);
+        let rep = res.map_err(|e| e.to_string())?;
+        let message = format!(
+            "已从 {format} 导入：订阅 {} 个、历史 {} 条、播放列表 {} 个（含 {} 个视频）",
+            rep.subscriptions, rep.history, rep.playlists, rep.playlist_videos
+        );
+        Ok(ImportResultDto {
+            format,
+            subscriptions: rep.subscriptions,
+            history: rep.history,
+            playlists: rep.playlists,
+            playlist_videos: rep.playlist_videos,
+            message,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AuthStatusDto {
+    pub signed_in: bool,
+    pub name: Option<String>,
+    pub handle: Option<String>,
+    pub avatar: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AuthStartDto {
+    pub verification_url: String,
+    pub manual_url: String,
+    pub user_code: String,
+    pub device_code: String,
+    pub interval: u64,
+    pub expires_in: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AuthPollDto {
+    pub status: String,
+    pub message: Option<String>,
+    pub account: Option<AuthStatusDto>,
+}
+
+fn current_auth_status() -> AuthStatusDto {
+    let signed_in = auth::signed_in();
+    let acc = if signed_in { auth::account() } else { None };
+    AuthStatusDto {
+        signed_in,
+        name: acc.as_ref().map(|a| a.name.clone()),
+        handle: acc.as_ref().and_then(|a| a.handle.clone()),
+        avatar: acc.as_ref().and_then(|a| a.avatar.clone()),
+    }
+}
+
+#[tauri::command]
+pub fn auth_status() -> AuthStatusDto {
+    current_auth_status()
+}
+
+#[tauri::command]
+pub async fn auth_start_login(state: tauri::State<'_, AppState>) -> Result<AuthStartDto, String> {
+    let dc = tauri::async_runtime::spawn_blocking(auth::start_login)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let dto = AuthStartDto {
+        verification_url: dc.sign_in_url().to_string(),
+        manual_url: auth::DeviceCode::manual_url().to_string(),
+        user_code: dc.user_code.clone(),
+        device_code: dc.device_code.clone(),
+        interval: dc.interval.max(1),
+        expires_in: dc.expires_in,
+    };
+    *state.pending_login.lock() = Some(dc);
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn auth_poll_login(
+    state: tauri::State<'_, AppState>,
+    device_code: Option<String>,
+) -> Result<AuthPollDto, String> {
+    let dc_opt = {
+        let guard = state.pending_login.lock();
+        match (guard.as_ref(), device_code.as_deref()) {
+            (Some(pending), Some(code)) if pending.device_code == code => Some(pending.clone()),
+            (Some(pending), None) => Some(pending.clone()),
+            _ => None,
+        }
+    };
+    let Some(dc) = dc_opt else {
+        return Ok(AuthPollDto {
+            status: "expired".to_string(),
+            message: Some("没有进行中的登录会话，请重新开始登录。".to_string()),
+            account: None,
+        });
+    };
+
+    let expected_code = dc.device_code.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || auth::poll_login(&dc))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    match res {
+        Ok(auth::PollResult::Pending) => Ok(AuthPollDto {
+            status: "pending".to_string(),
+            message: None,
+            account: None,
+        }),
+        Ok(auth::PollResult::SlowDown) => Ok(AuthPollDto {
+            status: "slow_down".to_string(),
+            message: Some("轮询过快，已自动放慢重试频率。".to_string()),
+            account: None,
+        }),
+        Ok(auth::PollResult::Approved(grant)) => {
+            let still_active = {
+                let mut guard = state.pending_login.lock();
+                if guard.as_ref().is_some_and(|p| p.device_code == expected_code) {
+                    *guard = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if !still_active {
+                return Ok(AuthPollDto {
+                    status: "expired".to_string(),
+                    message: Some("登录会话已取消或被新请求替换。".to_string()),
+                    account: None,
+                });
+            }
+            let acc = grant.activate();
+            Ok(AuthPollDto {
+                status: "signed_in".to_string(),
+                message: Some(format!("已登录账号：{}", acc.name)),
+                account: Some(AuthStatusDto {
+                    signed_in: true,
+                    name: Some(acc.name),
+                    handle: acc.handle,
+                    avatar: acc.avatar,
+                }),
+            })
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let is_expired = msg.to_ascii_lowercase().contains("expired");
+            {
+                let mut guard = state.pending_login.lock();
+                if guard.as_ref().is_some_and(|p| p.device_code == expected_code) {
+                    *guard = None;
+                }
+            }
+            Ok(AuthPollDto {
+                status: if is_expired { "expired".to_string() } else { "error".to_string() },
+                message: Some(msg),
+                account: None,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+pub fn auth_logout(state: tauri::State<'_, AppState>) -> AuthStatusDto {
+    *state.pending_login.lock() = None;
+    auth::sign_out();
+    current_auth_status()
 }

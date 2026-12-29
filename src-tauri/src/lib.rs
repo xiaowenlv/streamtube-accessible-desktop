@@ -32,6 +32,11 @@ pub fn run() {
             commands::unsubscribe,
             commands::get_history,
             commands::save_progress,
+            commands::import_subscriptions_content,
+            commands::auth_status,
+            commands::auth_start_login,
+            commands::auth_poll_login,
+            commands::auth_logout,
         ])
         .run(tauri::generate_context!())
         .expect("error while running StreamTube Accessible");

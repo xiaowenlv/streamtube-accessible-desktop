@@ -37,6 +37,9 @@
     commentsContinuation: null,
     skippedUuids: new Set(),
     progressTimer: null,
+    authPollTimer: null,
+    authDeviceCode: null,
+    authPollInterval: 5,
   };
 
   const PLAYBACK_RATE_KEY = "streamtube_playback_rate";
@@ -85,6 +88,78 @@
     try {
       el.playbackRate = state.playbackRate;
     } catch (_) {}
+  }
+
+  function t(key, fallback) {
+    const val = state.messages && state.messages[key];
+    if (typeof val === "string" && val.length > 0) return val;
+    return fallback !== undefined ? fallback : key;
+  }
+
+  function applyTranslations() {
+    const lang = state.settings.app_language || "zh-CN";
+    document.documentElement.lang = lang;
+    const isZh = lang.toLowerCase().startsWith("zh");
+
+    const setText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+
+    setText("nav-home", t("Home", isZh ? "首页" : "Home"));
+    setText("nav-subs", t("Subscriptions", isZh ? "订阅" : "Subscriptions"));
+    setText("nav-history", t("History", isZh ? "历史" : "History"));
+    setText("nav-settings", t("Settings", isZh ? "设置" : "Settings"));
+    setText("refresh-btn", t("Refresh", isZh ? "刷新" : "Refresh"));
+    setText("search-btn", isZh ? "搜索" : "Search");
+    setText("back-btn", isZh ? "返回列表（Esc）" : `${t("Back", "Back")} (Esc)`);
+    setText("subs-heading", isZh ? "已订阅频道" : t("Subscriptions", "Subscriptions"));
+    setText("history-heading", isZh ? "观看历史" : t("History", "History"));
+    setText("settings-heading", t("Settings", isZh ? "设置" : "Settings"));
+    setText("comments-heading", t("Comments", isZh ? "评论" : "Comments"));
+    setText("chapters-heading", t("Chapters", isZh ? "章节" : "Chapters"));
+    setText("save-settings-btn", isZh ? "保存设置" : t("Save", "Save"));
+    setText("import-heading", isZh ? "导入订阅文件" : "Import subscriptions");
+    setText("import-sub-btn", isZh ? "导入所选文件" : "Import selected file");
+    setText("auth-heading", isZh ? "账号登录" : "Account sign-in");
+    setText("auth-start-btn", isZh ? "登录 Google / YouTube 账号" : "Sign in to Google / YouTube");
+    setText("auth-logout-btn", t("Sign out", isZh ? "退出登录" : "Sign out"));
+    setText("auth-cancel-btn", t("Cancel", isZh ? "取消登录" : "Cancel"));
+    setText("auth-copy-url-btn", isZh ? "复制链接" : "Copy link");
+    setText("auth-copy-code-btn", isZh ? "复制授权码" : "Copy code");
+
+    const searchInput = document.getElementById("search-input");
+    if (searchInput) {
+      searchInput.placeholder = isZh
+        ? "搜索视频或粘贴 YouTube 链接（快捷键 /）"
+        : "Search videos or paste a YouTube link (/)";
+    }
+    const langSel = document.getElementById("set-lang");
+    if (langSel) langSel.value = isZh ? "zh-CN" : "en";
+  }
+
+  async function copyText(text, label) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        announce(`已复制${label}`);
+        return;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      announce(`已复制${label}`);
+    } catch (err) {
+      announce(`复制${label}失败：${err}`);
+    }
   }
 
   function announce(msg) {
@@ -710,6 +785,181 @@
     }
   }
 
+  async function handleImportSubscriptions() {
+    const input = document.getElementById("import-file-input");
+    const statusEl = document.getElementById("import-status");
+    const btn = document.getElementById("import-sub-btn");
+    if (!input || !input.files || input.files.length === 0) {
+      const msg = "请先选择一个订阅或备份文件。";
+      if (statusEl) statusEl.textContent = msg;
+      announce(msg);
+      return;
+    }
+    const file = input.files[0];
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = `正在读取并导入 ${file.name}…`;
+    try {
+      const content = await file.text();
+      const res = await callBackend("import_subscriptions_content", {
+        filename: file.name,
+        content,
+      });
+      const msg = res.message || `已从 ${res.format} 导入 ${res.subscriptions} 个订阅。`;
+      if (statusEl) statusEl.textContent = msg;
+      announce(msg);
+      input.value = "";
+      await loadSubscriptions();
+    } catch (err) {
+      const msg = `导入失败：${err}`;
+      if (statusEl) statusEl.textContent = msg;
+      announce(msg);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function stopAuthPolling() {
+    if (state.authPollTimer) {
+      clearTimeout(state.authPollTimer);
+      state.authPollTimer = null;
+    }
+    state.authDeviceCode = null;
+  }
+
+  function renderAuthStatus(info) {
+    const statusText = document.getElementById("auth-status-text");
+    const signedOutBox = document.getElementById("auth-signed-out");
+    const pendingBox = document.getElementById("auth-pending");
+    const signedInBox = document.getElementById("auth-signed-in");
+    const nameEl = document.getElementById("auth-account-name");
+    if (!statusText || !signedOutBox || !pendingBox || !signedInBox) return;
+
+    if (info && info.signed_in) {
+      const display = [info.name || "YouTube 账号", info.handle ? `(${info.handle})` : ""].filter(Boolean).join(" ");
+      statusText.textContent = `已登录：${display}`;
+      if (nameEl) nameEl.textContent = display;
+      signedOutBox.hidden = true;
+      pendingBox.hidden = true;
+      signedInBox.hidden = false;
+    } else {
+      statusText.textContent = "当前未登录账号。";
+      signedOutBox.hidden = false;
+      pendingBox.hidden = true;
+      signedInBox.hidden = true;
+    }
+  }
+
+  async function refreshAuthStatus() {
+    try {
+      const info = await callBackend("auth_status");
+      if (!state.authDeviceCode) {
+        renderAuthStatus(info);
+      }
+    } catch (err) {
+      const statusText = document.getElementById("auth-status-text");
+      if (statusText) statusText.textContent = `检查登录状态失败：${err}`;
+    }
+  }
+
+  function scheduleAuthPoll(delaySecs) {
+    if (state.authPollTimer) clearTimeout(state.authPollTimer);
+    state.authPollTimer = setTimeout(pollAuthOnce, Math.max(1, delaySecs) * 1000);
+  }
+
+  async function pollAuthOnce() {
+    const deviceCode = state.authDeviceCode;
+    if (!deviceCode) return;
+    const statusText = document.getElementById("auth-status-text");
+    try {
+      const res = await callBackend("auth_poll_login", { deviceCode });
+      if (state.authDeviceCode !== deviceCode) return;
+      if (res.status === "pending") {
+        scheduleAuthPoll(state.authPollInterval);
+      } else if (res.status === "slow_down") {
+        state.authPollInterval = Math.min(30, state.authPollInterval + 5);
+        if (statusText && res.message) statusText.textContent = res.message;
+        scheduleAuthPoll(state.authPollInterval);
+      } else if (res.status === "signed_in") {
+        stopAuthPolling();
+        renderAuthStatus(res.account || { signed_in: true, name: "YouTube 账号" });
+        announce(res.message || "账号登录成功。");
+      } else {
+        stopAuthPolling();
+        renderAuthStatus({ signed_in: false });
+        const msg = res.message || (res.status === "expired" ? "授权码已过期，请重新登录。" : "登录失败。");
+        if (statusText) statusText.textContent = msg;
+        announce(msg);
+      }
+    } catch (err) {
+      if (state.authDeviceCode !== deviceCode) return;
+      stopAuthPolling();
+      renderAuthStatus({ signed_in: false });
+      const msg = `登录轮询失败：${err}`;
+      if (statusText) statusText.textContent = msg;
+      announce(msg);
+    }
+  }
+
+  async function startAuthLogin() {
+    stopAuthPolling();
+    const statusText = document.getElementById("auth-status-text");
+    const signedOutBox = document.getElementById("auth-signed-out");
+    const pendingBox = document.getElementById("auth-pending");
+    const signedInBox = document.getElementById("auth-signed-in");
+    const urlLink = document.getElementById("auth-url-link");
+    const codeEl = document.getElementById("auth-user-code");
+    const startBtn = document.getElementById("auth-start-btn");
+
+    if (startBtn) startBtn.disabled = true;
+    if (statusText) statusText.textContent = "正在请求 Google / YouTube 授权码…";
+    try {
+      const dto = await callBackend("auth_start_login");
+      state.authDeviceCode = dto.device_code;
+      state.authPollInterval = Math.max(2, dto.interval || 5);
+      if (urlLink) {
+        urlLink.href = dto.verification_url;
+        urlLink.textContent = dto.verification_url;
+      }
+      if (codeEl) codeEl.textContent = dto.user_code;
+      if (signedOutBox) signedOutBox.hidden = true;
+      if (signedInBox) signedInBox.hidden = true;
+      if (pendingBox) pendingBox.hidden = false;
+      const msg = `请在浏览器打开激活页面并输入授权码：${dto.user_code}，完成后会自动登录。`;
+      if (statusText) statusText.textContent = msg;
+      announce(msg);
+      scheduleAuthPoll(state.authPollInterval);
+    } catch (err) {
+      const msg = `启动登录失败：${err}`;
+      if (statusText) statusText.textContent = msg;
+      announce(msg);
+    } finally {
+      if (startBtn) startBtn.disabled = false;
+    }
+  }
+
+  async function cancelAuthLogin() {
+    stopAuthPolling();
+    const statusText = document.getElementById("auth-status-text");
+    renderAuthStatus({ signed_in: false });
+    const msg = "已取消登录。";
+    if (statusText) statusText.textContent = msg;
+    announce(msg);
+  }
+
+  async function logoutAuth() {
+    stopAuthPolling();
+    try {
+      const info = await callBackend("auth_logout");
+      renderAuthStatus(info);
+      announce("已退出登录。");
+    } catch (err) {
+      const statusText = document.getElementById("auth-status-text");
+      const msg = `退出登录失败：${err}`;
+      if (statusText) statusText.textContent = msg;
+      announce(msg);
+    }
+  }
+
   function populateSettingsForm() {
     const s = state.settings;
     document.getElementById("set-lang").value = s.app_language || "zh-CN";
@@ -797,7 +1047,21 @@
     document.getElementById("nav-history").addEventListener("click", loadHistory);
     document.getElementById("nav-settings").addEventListener("click", () => {
       populateSettingsForm();
+      refreshAuthStatus();
       setView("settings");
+    });
+
+    document.getElementById("import-sub-btn").addEventListener("click", handleImportSubscriptions);
+    document.getElementById("auth-start-btn").addEventListener("click", startAuthLogin);
+    document.getElementById("auth-cancel-btn").addEventListener("click", cancelAuthLogin);
+    document.getElementById("auth-logout-btn").addEventListener("click", logoutAuth);
+    document.getElementById("auth-copy-url-btn").addEventListener("click", () => {
+      const link = document.getElementById("auth-url-link");
+      if (link && link.href) copyText(link.href, "激活链接");
+    });
+    document.getElementById("auth-copy-code-btn").addEventListener("click", () => {
+      const code = document.getElementById("auth-user-code");
+      if (code && code.textContent) copyText(code.textContent.trim(), "授权码");
     });
 
     document.getElementById("back-btn").addEventListener("click", () => {
@@ -873,8 +1137,14 @@
       };
       try {
         state.settings = await callBackend("update_settings", { patch });
-        document.getElementById("settings-status").textContent = "设置已保存。";
-        announce("设置已保存。");
+        try {
+          const i18n = await callBackend("t_all");
+          state.messages = (i18n && i18n.messages) || {};
+        } catch (_) {}
+        applyTranslations();
+        document.getElementById("settings-status").textContent =
+          state.settings.app_language === "en" ? "Settings saved." : "设置已保存。";
+        announce(document.getElementById("settings-status").textContent);
       } catch (err) {
         document.getElementById("settings-status").textContent = `保存失败：${err}`;
       }
@@ -949,6 +1219,8 @@
       state.settings = { ...state.settings, ...settings };
       state.messages = (i18n && i18n.messages) || {};
       populateSettingsForm();
+      applyTranslations();
+      refreshAuthStatus();
     } catch (err) {
       announce(`初始化提示：${err}`);
     }

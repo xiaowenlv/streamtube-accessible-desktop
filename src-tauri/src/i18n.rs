@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum AppLanguage {
-    #[default]
     #[serde(rename = "en")]
     English,
     #[serde(rename = "es-419")]
@@ -31,6 +30,7 @@ pub enum AppLanguage {
     Vietnamese,
     #[serde(rename = "ja")]
     Japanese,
+    #[default]
     #[serde(rename = "zh-CN")]
     ChineseSimplified,
     #[serde(rename = "zh-TW")]

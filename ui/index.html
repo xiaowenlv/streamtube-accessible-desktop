@@ -50,6 +50,15 @@
 
     <section id="subs-view" aria-labelledby="subs-heading" hidden>
       <h2 id="subs-heading">已订阅频道</h2>
+      <div class="detail-section import-section" role="region" aria-labelledby="import-heading">
+        <h3 id="import-heading">导入订阅文件</h3>
+        <div class="field">
+          <label for="import-file-input">选择文件（支持 YouTube Takeout CSV、NewPipe JSON、FreeTube .db、OPML、Stream Tube 备份 JSON）</label>
+          <input type="file" id="import-file-input" accept=".json,.csv,.opml,.xml,.db,.txt" />
+        </div>
+        <button type="button" id="import-sub-btn">导入所选文件</button>
+        <div id="import-status" class="status-text" role="status" aria-live="polite"></div>
+      </div>
       <ul id="subs-list" class="simple-list" aria-label="订阅频道列表"></ul>
     </section>
 
@@ -151,6 +160,29 @@
 
     <section id="settings-view" aria-labelledby="settings-heading" hidden>
       <h2 id="settings-heading">设置</h2>
+      <section id="auth-section" class="detail-section" aria-labelledby="auth-heading">
+        <h3 id="auth-heading">账号登录</h3>
+        <div id="auth-status-text" class="status-text" role="status" aria-live="polite">正在检查登录状态…</div>
+        <div id="auth-signed-out">
+          <button type="button" id="auth-start-btn">登录 Google / YouTube 账号</button>
+        </div>
+        <div id="auth-pending" hidden>
+          <p>请在浏览器打开激活链接并输入下方授权码：</p>
+          <p>
+            <a id="auth-url-link" href="https://www.youtube.com/activate" target="_blank" rel="noopener noreferrer">https://www.youtube.com/activate</a>
+            <button type="button" id="auth-copy-url-btn">复制链接</button>
+          </p>
+          <p>
+            授权码：<strong id="auth-user-code" style="font-size: 1.4em; letter-spacing: 0.12em;"></strong>
+            <button type="button" id="auth-copy-code-btn">复制授权码</button>
+          </p>
+          <button type="button" id="auth-cancel-btn">取消登录</button>
+        </div>
+        <div id="auth-signed-in" hidden>
+          <p>当前账号：<strong id="auth-account-name"></strong></p>
+          <button type="button" id="auth-logout-btn">退出登录</button>
+        </div>
+      </section>
       <form id="settings-form" class="settings-form">
         <div class="field">
           <label for="set-lang">界面语言</label>

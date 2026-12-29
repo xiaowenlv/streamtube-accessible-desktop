@@ -44,6 +44,13 @@
     }, 30);
   }
 
+  function setMediaStatus(msg) {
+    const box = document.getElementById("media-status");
+    if (!box) return;
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
   function formatTime(secs) {
     if (!Number.isFinite(secs) || secs < 0) return "0:00";
     const s = Math.floor(secs);
@@ -260,19 +267,35 @@
     container.innerHTML = "";
     const audioOnly = !!state.settings.audio_only;
 
-    const src = audioOnly
-      ? info.audio_url || info.muxed_url || info.hls_url
-      : info.muxed_url || info.hls_url || info.video_url || info.audio_url;
+    const picked = audioOnly
+      ? (info.audio_url ? { url: info.audio_url, mime: info.audio_mime || "audio", kind: "audio" }
+        : info.muxed_url ? { url: info.muxed_url, mime: info.muxed_mime || "muxed", kind: "muxed" }
+        : info.hls_url ? { url: info.hls_url, mime: "application/vnd.apple.mpegurl", kind: "hls" }
+        : null)
+      : (info.muxed_url ? { url: info.muxed_url, mime: info.muxed_mime || "muxed", kind: "muxed" }
+        : info.hls_url ? { url: info.hls_url, mime: "application/vnd.apple.mpegurl", kind: "hls" }
+        : info.video_url ? { url: info.video_url, mime: info.video_mime || "video", kind: "video" }
+        : info.audio_url ? { url: info.audio_url, mime: info.audio_mime || "audio", kind: "audio" }
+        : null);
+
+    const src = picked ? picked.url : "";
+    const isProxied = src.startsWith("http://127.0.0.1");
+    const availSummary = `可用流：audio=${info.audio_url ? "有" : "无"}, muxed=${info.muxed_url ? "有" : "无"}, video=${info.video_url ? "有" : "无"}, hls=${info.hls_url ? "有" : "无"}`;
+
+    if (!src) {
+      const msg = `没有找到可播放的流地址（${audioOnly ? "仅音频" : "视频"}模式，来源：${info.stream_source || "未知"}，${availSummary}）。`;
+      setMediaStatus(msg);
+      announce(msg);
+      state.mediaEl = null;
+      return;
+    }
 
     const el = document.createElement(audioOnly ? "audio" : "video");
     el.controls = true;
     el.preload = "auto";
-    el.crossOrigin = "anonymous";
+    // Do NOT set crossOrigin="anonymous" on media elements so playback works reliably even without CORS preflight.
     el.setAttribute("aria-label", audioOnly ? `音频播放：${info.title}` : `视频播放：${info.title}`);
-
-    if (src) {
-      el.src = src;
-    }
+    el.src = src;
 
     if (info.captions && info.captions.length > 0) {
       for (const cap of info.captions) {
@@ -288,7 +311,10 @@
     el.volume = Math.max(0, Math.min(1, (state.settings.volume ?? 100) / 100));
     el.playbackRate = state.settings.default_speed || 1.0;
 
+    setMediaStatus(`正在加载流：${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}，来源：${info.stream_source || "未知"}）…`);
+
     el.addEventListener("loadedmetadata", () => {
+      setMediaStatus(`已就绪：${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）`);
       updateSeekSlider();
       applyCaptionSelection();
       if (state.settings.resume_playback && info.resume_position && info.resume_position > 5) {
@@ -309,7 +335,18 @@
     });
 
     el.addEventListener("error", () => {
-      announce("媒体加载出错，可尝试切换仅音频模式。");
+      const codeNames = {
+        1: "MEDIA_ERR_ABORTED（已中止）",
+        2: "MEDIA_ERR_NETWORK（网络错误）",
+        3: "MEDIA_ERR_DECODE（解码错误）",
+        4: "MEDIA_ERR_SRC_NOT_SUPPORTED（格式或地址不支持）",
+      };
+      const code = el.error ? el.error.code : 0;
+      const label = codeNames[code] || `未知错误(${code})`;
+      const detail = el.error && el.error.message ? ` / ${el.error.message}` : "";
+      const diag = `播放失败：${label}${detail}；当前=${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）；${availSummary}。可按 A 切换仅音频/视频模式。`;
+      setMediaStatus(diag);
+      announce(diag);
     });
 
     container.appendChild(el);
@@ -373,6 +410,7 @@
     const descEl = document.getElementById("watch-description");
     const notice = document.getElementById("sponsor-notice");
     notice.hidden = true;
+    setMediaStatus("");
     titleEl.textContent = "正在加载视频…";
     metaEl.textContent = "";
     descEl.textContent = "";
@@ -451,6 +489,7 @@
       announce(`已打开视频：${info.title}`);
     } catch (err) {
       titleEl.textContent = `加载失败：${err}`;
+      setMediaStatus(`获取视频信息失败：${err}`);
       announce(titleEl.textContent);
     }
   }
@@ -513,7 +552,10 @@
 
   function togglePlayPause() {
     if (!state.mediaEl) return;
-    if (state.mediaEl.paused) state.mediaEl.play().catch(() => {});
+    if (state.mediaEl.paused) state.mediaEl.play().catch((err) => {
+      setMediaStatus(`播放调用失败：${err}`);
+      announce(`播放失败：${err}`);
+    });
     else state.mediaEl.pause();
   }
 

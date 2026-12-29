@@ -69,8 +69,11 @@ pub struct VideoInfoDto {
     pub is_subscribed: bool,
     pub resume_position: Option<f64>,
     pub video_url: Option<String>,
+    pub video_mime: Option<String>,
     pub audio_url: Option<String>,
+    pub audio_mime: Option<String>,
     pub muxed_url: Option<String>,
+    pub muxed_mime: Option<String>,
     pub hls_url: Option<String>,
     pub stream_source: String,
     pub formats: Vec<StreamOptionDto>,
@@ -400,27 +403,35 @@ pub async fn get_video_info(
             Vec::new()
         };
 
+        // Prefer MP4 (H.264/AAC) for reliable native playback in Windows WebView2.
         let muxed_best = stream_info
             .muxed
             .iter()
+            .filter(|f| f.mime.contains("mp4"))
             .max_by_key(|f| f.height)
+            .or_else(|| stream_info.muxed.iter().max_by_key(|f| f.height))
             .or_else(|| stream_info.muxed.first());
         let audio_best = stream_info
             .audio
             .iter()
-            .filter(|f| f.mime.contains("mp4") || f.mime.contains("m4a") || f.mime.contains("webm"))
+            .filter(|f| f.mime.contains("mp4") || f.mime.contains("m4a"))
             .max_by_key(|f| f.bitrate)
+            .or_else(|| stream_info.audio.iter().filter(|f| f.mime.contains("webm")).max_by_key(|f| f.bitrate))
             .or_else(|| stream_info.audio.iter().max_by_key(|f| f.bitrate));
         let video_best = stream_info
             .video
             .iter()
-            .filter(|f| f.height <= settings.default_quality.max(360) || settings.default_quality == 0)
+            .filter(|f| f.mime.contains("mp4") && (f.height <= settings.default_quality.max(360) || settings.default_quality == 0))
             .max_by_key(|f| (f.height, f.bitrate))
+            .or_else(|| stream_info.video.iter().filter(|f| f.height <= settings.default_quality.max(360) || settings.default_quality == 0).max_by_key(|f| (f.height, f.bitrate)))
             .or_else(|| stream_info.video.iter().max_by_key(|f| f.height));
 
         let muxed_url = muxed_best.map(|f| proxy::local_url(&f.url, f.content_length, &f.mime));
+        let muxed_mime = muxed_best.map(|f| f.mime.clone());
         let audio_url = audio_best.map(|f| proxy::local_url(&f.url, f.content_length, &f.mime));
+        let audio_mime = audio_best.map(|f| f.mime.clone());
         let video_url = video_best.map(|f| proxy::local_url(&f.url, f.content_length, &f.mime));
+        let video_mime = video_best.map(|f| f.mime.clone());
         let hls_url = stream_info
             .hls_url
             .as_deref()
@@ -501,8 +512,11 @@ pub async fn get_video_info(
             is_live: watch.is_live || stream_info.is_live,
             resume_position,
             video_url,
+            video_mime,
             audio_url,
+            audio_mime,
             muxed_url,
+            muxed_mime,
             hls_url,
             stream_source: stream_info.source.to_string(),
             formats,

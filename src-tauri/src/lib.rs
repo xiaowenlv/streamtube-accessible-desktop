@@ -1,0 +1,38 @@
+pub mod api;
+pub mod commands;
+pub mod display;
+pub mod downloads;
+pub mod feed;
+pub mod i18n;
+pub mod import;
+pub mod incognito;
+pub mod links;
+pub mod locale;
+pub mod perf;
+pub mod player;
+pub mod recommend;
+pub mod store;
+
+pub fn run() {
+    store::init();
+    perf::init();
+
+    tauri::Builder::default()
+        .manage(commands::AppState::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::t_all,
+            commands::get_settings,
+            commands::update_settings,
+            commands::search_videos,
+            commands::get_home_or_feed,
+            commands::get_video_info,
+            commands::get_comments,
+            commands::get_subscriptions,
+            commands::subscribe,
+            commands::unsubscribe,
+            commands::get_history,
+            commands::save_progress,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running StreamTube Accessible");
+}

@@ -377,7 +377,33 @@
 
     if (useHls) {
       if (window.Hls && window.Hls.isSupported()) {
-        const hls = new window.Hls({ enableWorker: true });
+        const formatHlsDiag = (data) => {
+          const parts = [];
+          if (data.response && data.response.code) parts.push(`HTTP ${data.response.code}`);
+          const respText = data.response && typeof data.response.text === "string"
+            ? data.response.text.replace(/\s+/g, " ").trim().slice(0, 80)
+            : "";
+          if (respText) parts.push(`resp=${respText}`);
+          if (data.reason) parts.push(`reason=${data.reason}`);
+          if (data.error && data.error.message) parts.push(`err=${data.error.message}`);
+          const rawUrl = (data.context && data.context.url) || (data.frag && data.frag.url) || data.url || "";
+          if (rawUrl) {
+            try {
+              const u = new URL(rawUrl, window.location.href);
+              parts.push(`url=${u.host}${u.pathname}`);
+            } catch (_) {
+              parts.push(`url=${String(rawUrl).split("?")[0].slice(0, 100)}`);
+            }
+          }
+          return parts.length ? `，${parts.join("，")}` : "";
+        };
+
+        const hls = new window.Hls({
+          enableWorker: false,
+          xhrSetup(xhr) {
+            xhr.withCredentials = false;
+          },
+        });
         state.hlsInstance = hls;
         let networkRetries = 0;
         let mediaRetries = 0;
@@ -392,19 +418,18 @@
           if (!data || !data.fatal) return;
           const errType = data.type || "UNKNOWN";
           const errDetails = data.details || "unknown";
-          const httpStatus = data.response && data.response.code ? `HTTP ${data.response.code}` : "";
-          const statusSuffix = httpStatus ? `，${httpStatus}` : "";
+          const detailSuffix = formatHlsDiag(data);
 
           if (errType === window.Hls.ErrorTypes.NETWORK_ERROR && networkRetries < maxRetries) {
             networkRetries += 1;
-            setMediaStatus(`HLS 网络错误（${errDetails}${statusSuffix}），正在第 ${networkRetries}/${maxRetries} 次重试…`);
+            setMediaStatus(`HLS 网络错误（${errDetails}${detailSuffix}），正在第 ${networkRetries}/${maxRetries} 次重试…`);
             hls.startLoad();
           } else if (errType === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < maxRetries) {
             mediaRetries += 1;
-            setMediaStatus(`HLS 媒体错误（${errDetails}${statusSuffix}），正在第 ${mediaRetries}/${maxRetries} 次自动恢复…`);
+            setMediaStatus(`HLS 媒体错误（${errDetails}${detailSuffix}），正在第 ${mediaRetries}/${maxRetries} 次自动恢复…`);
             hls.recoverMediaError();
           } else {
-            const diag = `HLS 致命错误：type=${errType}，details=${errDetails}${statusSuffix}；当前=${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）；${availSummary}。可按 A 切换仅音频/视频模式。`;
+            const diag = `HLS 致命错误：type=${errType}，details=${errDetails}${detailSuffix}；当前=${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）；${availSummary}。可按 A 切换仅音频/视频模式。`;
             setMediaStatus(diag);
             announce(diag);
             destroyHls();

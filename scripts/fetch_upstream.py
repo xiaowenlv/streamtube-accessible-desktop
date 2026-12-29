@@ -31,12 +31,48 @@ def copy_file(src_root: str, rel_src: str, rel_dst: str) -> None:
     shutil.copy2(os.path.join(src_root, rel_src), dst)
 
 def patch_proxy_cors(path: str, add_options: bool = False) -> None:
-    """Add CORS headers to the loopback proxy so WebView2 (<audio>/<video>/<track>) can read streams cross-origin."""
+    """Add CORS headers to the loopback proxy so WebView2 (<audio>/<video>/<track>/hls.js) can read all responses."""
     text = open(path, encoding="utf-8").read()
-    # Add CORS headers before every response terminator (only if not already patched).
+
+    # 1. Patch all single-block responses ending with Connection: close\r\n\r\n
+    #    (serve_playlist, /s/ streams, /p/ cached media, 403/404/416/502 errors).
     needle = "Connection: close\\r\\n\\r\\n"
     if "Access-Control-Allow-Origin:" not in text and needle in text:
         text = text.replace(needle, CORS_HEADERS + needle)
+
+    # 2. CRITICAL: relay_pass() formats its response header in multiple steps and does NOT
+    #    contain "Connection: close\r\n\r\n" — so step 1 missed ALL /p/ HLS media segments!
+    relay_needle = "HTTP/1.1 {status} {}\\r\\nContent-Type: {}\\r\\nConnection: close\\r\\n"
+    relay_repl = (
+        "HTTP/1.1 {status} {}\\r\\nContent-Type: {}\\r\\n"
+        + CORS_HEADERS
+        + "Connection: close\\r\\n"
+    )
+    if relay_needle in text:
+        text = text.replace(relay_needle, relay_repl)
+
+    # 3. Replace serve_pass()'s 302 redirect fallback with 502 Bad Gateway so WebView2 hls.js
+    #    gets a retryable HTTP status instead of a CORS-blocked redirect to googlevideo.com.
+    if add_options:
+        redirect_block = (
+            'let Some(r) = open_pass(url, range) else {\n'
+            "        // Same fallback as for playlists: redirect the segment to mpv's\n"
+            "        // libcurl instead of returning 502 when our agent cannot reach the CDN.\n"
+            '        write!(conn, "HTTP/1.1 302 Found\\r\\nLocation: {url}\\r\\nContent-Length: 0\\r\\n'
+            + CORS_HEADERS
+            + 'Connection: close\\r\\n\\r\\n")?;'
+        )
+        redirect_repl = (
+            'let Some(r) = open_pass(url, range) else {\n'
+            "        // Return 502 so WebView2 hls.js can retry instead of following a CORS-blocked 302.\n"
+            '        write!(conn, "HTTP/1.1 502 Bad Gateway\\r\\nContent-Length: 0\\r\\n'
+            + CORS_HEADERS
+            + 'Connection: close\\r\\n\\r\\n")?;'
+        )
+        if redirect_block in text:
+            text = text.replace(redirect_block, redirect_repl, 1)
+
+    # 4. Handle CORS preflight OPTIONS requests with headers commonly sent by hls.js / WebView2.
     if add_options and 'if method == "OPTIONS"' not in text:
         anchor = 'if crate::perf::on() {\n        eprintln!("[proxy] {method} {path} range={range:?}");\n    }'
         options_handler = (
@@ -44,15 +80,16 @@ def patch_proxy_cors(path: str, add_options: bool = False) -> None:
             '        return conn.write_all(b"HTTP/1.1 204 No Content\\r\\n'
             'Access-Control-Allow-Origin: *\\r\\n'
             'Access-Control-Allow-Methods: GET, HEAD, OPTIONS\\r\\n'
-            'Access-Control-Allow-Headers: Range\\r\\n'
+            'Access-Control-Allow-Headers: Range, Content-Type, Accept, Origin\\r\\n'
+            'Access-Control-Max-Age: 86400\\r\\n'
             'Content-Length: 0\\r\\nConnection: close\\r\\n\\r\\n");\n'
             '    }\n    '
         )
         if anchor in text:
             text = text.replace(anchor, options_handler + anchor, 1)
+
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
-
 
 def fetch_hls_js() -> None:
     """Download vendored hls.min.js into ui/hls.min.js using stdlib only."""

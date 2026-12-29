@@ -4,12 +4,21 @@ import os
 import shutil
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 
 UPSTREAM_URL = "https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop.git"
 UPSTREAM_COMMIT = "2468493e86e70fa14d23c27f92e32deb1de17172"
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DST = os.path.join(ROOT, "src-tauri", "src")
+HLS_DST = os.path.join(ROOT, "ui", "hls.min.js")
+HLS_VERSION = "1.7.5"
+HLS_URLS = [
+    f"https://cdn.jsdelivr.net/npm/hls.js@{HLS_VERSION}/dist/hls.min.js",
+    f"https://unpkg.com/hls.js@{HLS_VERSION}/dist/hls.min.js",
+]
+HLS_MIN_BYTES = 100 * 1024
 
 CORS_HEADERS = (
     "Access-Control-Allow-Origin: *\\r\\n"
@@ -43,6 +52,44 @@ def patch_proxy_cors(path: str, add_options: bool = False) -> None:
             text = text.replace(anchor, options_handler + anchor, 1)
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def fetch_hls_js() -> None:
+    """Download vendored hls.min.js into ui/hls.min.js using stdlib only."""
+    if os.path.isfile(HLS_DST) and os.path.getsize(HLS_DST) > HLS_MIN_BYTES:
+        print(f"ui/hls.min.js already present ({os.path.getsize(HLS_DST)} bytes); skipping download.")
+        return
+
+    os.makedirs(os.path.dirname(HLS_DST), exist_ok=True)
+    errors = []
+    for url in HLS_URLS:
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "streamtube-accessible-desktop-build/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                status = getattr(resp, "status", 200)
+                if status != 200:
+                    raise RuntimeError(f"HTTP {status}")
+                data = resp.read()
+            if len(data) <= HLS_MIN_BYTES:
+                raise RuntimeError(f"unexpectedly small payload ({len(data)} bytes)")
+            if data.lstrip()[:1] == b"<":
+                raise RuntimeError("received HTML content instead of JavaScript")
+            tmp_path = HLS_DST + ".tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(data)
+            os.replace(tmp_path, HLS_DST)
+            print(f"Downloaded hls.js v{HLS_VERSION} ({len(data)} bytes) from {url} -> {HLS_DST}")
+            return
+        except (urllib.error.URLError, TimeoutError, RuntimeError, OSError) as exc:
+            errors.append(f"{url}: {exc}")
+
+    raise RuntimeError(
+        f"Failed to download hls.min.js v{HLS_VERSION} (> {HLS_MIN_BYTES} bytes). Errors: "
+        + " | ".join(errors)
+    )
 
 def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
@@ -79,6 +126,8 @@ def main() -> None:
         copy_file(repo, os.path.join("src", "i18n", "locales", "zh-CN.json"), os.path.join("i18n", "locales", "zh-CN.json"))
 
         print(f"Fetched Stream-Tube-Desktop ({UPSTREAM_COMMIT[:7]}) backend modules into {SRC_DST} (with WebView2 CORS patch)")
+
+    fetch_hls_js()
 
 if __name__ == "__main__":
     main()

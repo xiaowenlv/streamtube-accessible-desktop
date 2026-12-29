@@ -160,3 +160,12 @@ fn format_template(template: &str, args: &[&dyn Display]) -> String {
     message.push_str(rest);
     message
 }
+
+// Catalogs can reorder arguments. Apply Rust's numeric formats at the call site.
+macro_rules! tf {
+    ($source:expr $(, $arg:expr)* $(,)?) => {
+        $crate::i18n::format($source, &[$(&($arg) as &dyn std::fmt::Display),*])
+    };
+}
+
+pub(crate) use tf;

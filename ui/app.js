@@ -31,6 +31,7 @@
     searchContinuation: null,
     currentVideo: null,
     mediaEl: null,
+    hlsInstance: null,
     commentsContinuation: null,
     skippedUuids: new Set(),
     progressTimer: null,
@@ -262,24 +263,47 @@
     }
   }
 
+  function destroyHls() {
+    if (state.hlsInstance) {
+      try {
+        state.hlsInstance.destroy();
+      } catch (_) {}
+      state.hlsInstance = null;
+    }
+  }
+
+  function pickStream(info, audioOnly) {
+    if (audioOnly) {
+      if (info.audio_url) return { url: info.audio_url, mime: info.audio_mime || "audio", kind: "audio" };
+      if (info.muxed_url) return { url: info.muxed_url, mime: info.muxed_mime || "muxed", kind: "muxed" };
+      if (info.hls_url) return { url: info.hls_url, mime: "application/vnd.apple.mpegurl", kind: "hls" };
+      return null;
+    }
+    if (info.muxed_url) return { url: info.muxed_url, mime: info.muxed_mime || "muxed", kind: "muxed" };
+    if (info.audio_url) return { url: info.audio_url, mime: info.audio_mime || "audio", kind: "audio" };
+    if (info.hls_url) return { url: info.hls_url, mime: "application/vnd.apple.mpegurl", kind: "hls" };
+    if (info.video_url) return { url: info.video_url, mime: info.video_mime || "video", kind: "video" };
+    return null;
+  }
+
+  function isHlsStream(picked) {
+    if (!picked) return false;
+    const kind = (picked.kind || "").toLowerCase();
+    const url = (picked.url || "").toLowerCase();
+    const mime = (picked.mime || "").toLowerCase();
+    return kind === "hls" || url.includes(".m3u8") || mime.includes("mpegurl");
+  }
+
   function buildMediaElement(info) {
+    destroyHls();
     const container = document.getElementById("media-container");
     container.innerHTML = "";
     const audioOnly = !!state.settings.audio_only;
 
-    const picked = audioOnly
-      ? (info.audio_url ? { url: info.audio_url, mime: info.audio_mime || "audio", kind: "audio" }
-        : info.muxed_url ? { url: info.muxed_url, mime: info.muxed_mime || "muxed", kind: "muxed" }
-        : info.hls_url ? { url: info.hls_url, mime: "application/vnd.apple.mpegurl", kind: "hls" }
-        : null)
-      : (info.muxed_url ? { url: info.muxed_url, mime: info.muxed_mime || "muxed", kind: "muxed" }
-        : info.hls_url ? { url: info.hls_url, mime: "application/vnd.apple.mpegurl", kind: "hls" }
-        : info.video_url ? { url: info.video_url, mime: info.video_mime || "video", kind: "video" }
-        : info.audio_url ? { url: info.audio_url, mime: info.audio_mime || "audio", kind: "audio" }
-        : null);
-
+    const picked = pickStream(info, audioOnly);
     const src = picked ? picked.url : "";
     const isProxied = src.startsWith("http://127.0.0.1");
+    const useHls = isHlsStream(picked);
     const availSummary = `可用流：audio=${info.audio_url ? "有" : "无"}, muxed=${info.muxed_url ? "有" : "无"}, video=${info.video_url ? "有" : "无"}, hls=${info.hls_url ? "有" : "无"}`;
 
     if (!src) {
@@ -295,7 +319,6 @@
     el.preload = "auto";
     // Do NOT set crossOrigin="anonymous" on media elements so playback works reliably even without CORS preflight.
     el.setAttribute("aria-label", audioOnly ? `音频播放：${info.title}` : `视频播放：${info.title}`);
-    el.src = src;
 
     if (info.captions && info.captions.length > 0) {
       for (const cap of info.captions) {
@@ -351,6 +374,55 @@
 
     container.appendChild(el);
     state.mediaEl = el;
+
+    if (useHls) {
+      if (window.Hls && window.Hls.isSupported()) {
+        const hls = new window.Hls({ enableWorker: true });
+        state.hlsInstance = hls;
+        let networkRetries = 0;
+        let mediaRetries = 0;
+        const maxRetries = 2;
+
+        hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
+          const levelCount = data && Array.isArray(data.levels) ? data.levels.length : 0;
+          setMediaStatus(`HLS 已解析（${levelCount} 个码率档位，${isProxied ? "本地代理" : "直连"}），已就绪…`);
+        });
+
+        hls.on(window.Hls.Events.ERROR, (_event, data) => {
+          if (!data || !data.fatal) return;
+          const errType = data.type || "UNKNOWN";
+          const errDetails = data.details || "unknown";
+          const httpStatus = data.response && data.response.code ? `HTTP ${data.response.code}` : "";
+          const statusSuffix = httpStatus ? `，${httpStatus}` : "";
+
+          if (errType === window.Hls.ErrorTypes.NETWORK_ERROR && networkRetries < maxRetries) {
+            networkRetries += 1;
+            setMediaStatus(`HLS 网络错误（${errDetails}${statusSuffix}），正在第 ${networkRetries}/${maxRetries} 次重试…`);
+            hls.startLoad();
+          } else if (errType === window.Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < maxRetries) {
+            mediaRetries += 1;
+            setMediaStatus(`HLS 媒体错误（${errDetails}${statusSuffix}），正在第 ${mediaRetries}/${maxRetries} 次自动恢复…`);
+            hls.recoverMediaError();
+          } else {
+            const diag = `HLS 致命错误：type=${errType}，details=${errDetails}${statusSuffix}；当前=${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）；${availSummary}。可按 A 切换仅音频/视频模式。`;
+            setMediaStatus(diag);
+            announce(diag);
+            destroyHls();
+          }
+        });
+
+        hls.loadSource(src);
+        hls.attachMedia(el);
+      } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
+        el.src = src;
+      } else {
+        const msg = `当前 WebView 环境不支持 HLS 播放（hls.js / MSE 不可用，且原生不支持 application/vnd.apple.mpegurl）；${availSummary}。`;
+        setMediaStatus(msg);
+        announce(msg);
+      }
+    } else {
+      el.src = src;
+    }
   }
 
   function updateSeekSlider() {
@@ -404,6 +476,7 @@
   }
 
   async function openVideo(videoId) {
+    destroyHls();
     setView("watch");
     const titleEl = document.getElementById("watch-title");
     const metaEl = document.getElementById("watch-meta");

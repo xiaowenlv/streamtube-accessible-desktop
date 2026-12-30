@@ -3,6 +3,7 @@ use crate::api::innertube::{self, SearchFilter};
 use crate::api::services::{self, Segment};
 use crate::api::streams;
 use crate::api::types::{CaptionTrack, Item, VideoItem};
+use crate::downloads;
 use crate::feed;
 use crate::import;
 use crate::i18n::{self, AppLanguage};
@@ -17,6 +18,8 @@ use serde_json::Value;
 pub struct AppState {
     pub last_video_id: Mutex<Option<String>>,
     pub pending_login: Mutex<Option<auth::DeviceCode>>,
+    pub downloads: downloads::DownloadManager,
+    pub account_feed_cache: Mutex<Option<Vec<VideoItem>>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -633,17 +636,118 @@ pub async fn get_comments(token: String) -> Result<CommentPageDto, String> {
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub fn get_subscriptions() -> Vec<Subscription> {
-    store::subscriptions()
+#[derive(Clone, Debug, Serialize)]
+pub struct SubscriptionsDto {
+    pub items: Vec<Subscription>,
+    pub effective_source: String,
+    pub signed_in: bool,
+    pub notice: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SubscriptionFeedDto {
+    pub items: Vec<VideoItem>,
+    pub effective_source: String,
+    pub signed_in: bool,
+    pub notice: Option<String>,
+}
+
+fn resolve_sub_source(requested: Option<&str>, signed_in: bool) -> (&'static str, Option<String>) {
+    match requested.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("local") => ("local", None),
+        Some("account") => {
+            if signed_in {
+                ("account", None)
+            } else {
+                (
+                    "local",
+                    Some("当前未登录 Google / YouTube 账号，已自动切换为本地订阅。".to_string()),
+                )
+            }
+        }
+        _ => {
+            if signed_in {
+                ("account", None)
+            } else {
+                ("local", None)
+            }
+        }
+    }
 }
 
 #[tauri::command]
-pub async fn get_subscription_feed(force_refresh: bool) -> Result<Vec<VideoItem>, String> {
+pub async fn get_subscriptions(source: Option<String>) -> Result<SubscriptionsDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let signed_in = auth::signed_in();
+        let (effective, notice) = resolve_sub_source(source.as_deref(), signed_in);
+        if effective == "account" {
+            let channels = auth::subscribed_channels().map_err(|e| e.to_string())?;
+            let items = channels
+                .into_iter()
+                .map(|c| Subscription {
+                    channel_id: c.id,
+                    name: c.name,
+                    avatar: c.avatar,
+                })
+                .collect();
+            return Ok(SubscriptionsDto {
+                items,
+                effective_source: "account".to_string(),
+                signed_in: true,
+                notice,
+            });
+        }
+        Ok(SubscriptionsDto {
+            items: store::subscriptions(),
+            effective_source: "local".to_string(),
+            signed_in,
+            notice,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_subscription_feed(
+    state: tauri::State<'_, AppState>,
+    force_refresh: bool,
+    source: Option<String>,
+) -> Result<SubscriptionFeedDto, String> {
+    let signed_in = auth::signed_in();
+    let (effective, notice) = resolve_sub_source(source.as_deref(), signed_in);
+
+    if effective == "account" {
+        if !force_refresh {
+            if let Some(cached) = state.account_feed_cache.lock().clone() {
+                if !cached.is_empty() {
+                    return Ok(SubscriptionFeedDto {
+                        items: cached,
+                        effective_source: "account".to_string(),
+                        signed_in: true,
+                        notice,
+                    });
+                }
+            }
+        }
+        let (items, _cont) = tauri::async_runtime::spawn_blocking(move || {
+            auth::subscriptions_videos(2).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        *state.account_feed_cache.lock() = Some(items.clone());
+        return Ok(SubscriptionFeedDto {
+            items,
+            effective_source: "account".to_string(),
+            signed_in: true,
+            notice,
+        });
+    }
+
+    let items = tauri::async_runtime::spawn_blocking(move || {
         let subs = store::subscriptions();
         if subs.is_empty() {
-            return Ok(Vec::new());
+            return Ok::<Vec<VideoItem>, String>(Vec::new());
         }
         if !force_refresh {
             let (cached, _) = feed::cached_feed(None);
@@ -655,7 +759,14 @@ pub async fn get_subscription_feed(force_refresh: bool) -> Result<Vec<VideoItem>
         Ok(fresh)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+
+    Ok(SubscriptionFeedDto {
+        items,
+        effective_source: "local".to_string(),
+        signed_in,
+        notice,
+    })
 }
 
 #[tauri::command]
@@ -921,6 +1032,7 @@ pub async fn auth_poll_login(
 #[tauri::command]
 pub fn auth_logout(state: tauri::State<'_, AppState>) -> AuthStatusDto {
     *state.pending_login.lock() = None;
+    *state.account_feed_cache.lock() = None;
     auth::sign_out();
     current_auth_status()
 }
@@ -1032,4 +1144,50 @@ pub async fn get_shorts_feed(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn get_download_tools_status() -> downloads::DownloadToolsStatusDto {
+    downloads::tools_status()
+}
+
+#[tauri::command]
+pub fn install_download_tool(tool: String) -> Result<downloads::DownloadToolsStatusDto, String> {
+    downloads::install_tool(&tool).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn start_download(
+    state: tauri::State<'_, AppState>,
+    video_id: String,
+    title: String,
+    channel: String,
+    format: String,
+) -> Result<downloads::DownloadJobDto, String> {
+    state
+        .downloads
+        .start(video_id, title, channel, format)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_downloads(state: tauri::State<'_, AppState>) -> Vec<downloads::DownloadJobDto> {
+    state.downloads.list()
+}
+
+#[tauri::command]
+pub fn cancel_download(state: tauri::State<'_, AppState>, id: u64) -> bool {
+    state.downloads.cancel(id)
+}
+
+#[tauri::command]
+pub fn remove_download(state: tauri::State<'_, AppState>, id: u64) -> bool {
+    state.downloads.remove(id)
+}
+
+#[tauri::command]
+pub fn open_download_folder(path: Option<String>) -> Result<bool, String> {
+    downloads::open_folder(path.as_deref())
+        .map(|_| true)
+        .map_err(|e| e.to_string())
 }

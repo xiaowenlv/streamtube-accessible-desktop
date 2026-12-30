@@ -10,6 +10,7 @@
     music: document.getElementById("music-view"),
     subscriptions: document.getElementById("subs-view"),
     history: document.getElementById("history-view"),
+    downloads: document.getElementById("downloads-view"),
     watch: document.getElementById("watch-view"),
     settings: document.getElementById("settings-view"),
   };
@@ -40,6 +41,11 @@
     videoPlaybackRate: 1.0,
     musicPlaybackRate: 1.0,
     subsTab: "feed",
+    subsSource: null,
+    authSignedIn: false,
+    downloadsPollTimer: null,
+    downloadsHasActive: false,
+    toolsBusy: false,
     commentsContinuation: null,
     skippedUuids: new Set(),
     progressTimer: null,
@@ -177,6 +183,7 @@
     setText("nav-music", t("Music", isZh ? "音乐" : "Music"));
     setText("nav-subs", t("Subscriptions", isZh ? "订阅" : "Subscriptions"));
     setText("nav-history", t("History", isZh ? "历史" : "History"));
+    setText("nav-downloads", t("Downloads", isZh ? "下载" : "Downloads"));
     setText("nav-settings", t("Settings", isZh ? "设置" : "Settings"));
     setText("refresh-btn", t("Refresh", isZh ? "刷新" : "Refresh"));
     setText("search-btn", isZh ? "搜索" : "Search");
@@ -190,7 +197,7 @@
     setText("comments-heading", t("Comments", isZh ? "评论" : "Comments"));
     setText("chapters-heading", t("Chapters", isZh ? "章节" : "Chapters"));
     setText("save-settings-btn", isZh ? "保存设置" : t("Save", "Save"));
-    setText("import-heading", isZh ? "导入订阅文件" : "Import subscriptions");
+    setText("import-heading", isZh ? "导入订阅文件（仅保存到本地订阅，不会覆盖云端订阅）" : "Import subscriptions (local only; does not overwrite cloud)");
     setText("import-sub-btn", isZh ? "导入所选文件" : "Import selected file");
     setText("auth-heading", isZh ? "账号登录" : "Account sign-in");
     setText("auth-start-btn", isZh ? "登录 Google / YouTube 账号" : "Sign in to Google / YouTube");
@@ -453,6 +460,12 @@
       if (active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     });
+    if (name === "downloads") {
+      refreshDownloadsView();
+      scheduleDownloadsPoll(true);
+    } else if (!state.downloadsHasActive && !state.toolsBusy) {
+      stopDownloadsPoll();
+    }
   }
 
   async function callBackend(cmd, args = {}) {
@@ -815,6 +828,32 @@
     }
   }
 
+  function syncSubsSourceControls(signedIn, effectiveSource, notice) {
+    state.authSignedIn = !!signedIn;
+    const select = document.getElementById("subs-source-select");
+    const note = document.getElementById("subs-source-note");
+    if (select) {
+      const accountOpt = Array.from(select.options).find((o) => o.value === "account");
+      if (accountOpt) {
+        accountOpt.disabled = !signedIn;
+        accountOpt.textContent = signedIn ? "账号云端订阅" : "账号云端订阅（未登录）";
+      }
+      const chosen = effectiveSource || state.subsSource || (signedIn ? "account" : "local");
+      select.value = chosen === "account" && signedIn ? "account" : "local";
+    }
+    if (note) {
+      if (notice) {
+        note.textContent = notice;
+      } else if ((effectiveSource || state.subsSource || (signedIn ? "account" : "local")) === "account" && signedIn) {
+        note.textContent = "当前来源：账号云端订阅（不会覆盖本地导入的订阅）。";
+      } else if (!signedIn) {
+        note.textContent = "未登录账号，当前默认使用本地订阅。";
+      } else {
+        note.textContent = "当前来源：本地订阅（不会覆盖账号云端订阅）。";
+      }
+    }
+  }
+
   async function loadSubscriptionFeed(forceRefresh = false) {
     const statusEl = document.getElementById("subs-feed-status");
     const container = document.getElementById("subs-feed-container");
@@ -823,12 +862,22 @@
     if (refreshBtn) refreshBtn.disabled = true;
     statusEl.textContent = forceRefresh ? "正在刷新订阅动态…" : "正在加载订阅动态…";
     try {
-      const videos = await callBackend("get_subscription_feed", { forceRefresh: !!forceRefresh });
-      renderSubscriptionFeedGroups(container, videos || []);
-      const count = (videos || []).length;
+      const requestedSource = state.subsSource || null;
+      const res = await callBackend("get_subscription_feed", {
+        forceRefresh: !!forceRefresh,
+        source: requestedSource,
+      });
+      const videos = Array.isArray(res) ? res : (res && res.items) || [];
+      const effectiveSource = (res && res.effective_source) || (state.authSignedIn ? "account" : "local");
+      const signedIn = res && typeof res.signed_in === "boolean" ? res.signed_in : state.authSignedIn;
+      const notice = (res && res.notice) || null;
+      syncSubsSourceControls(signedIn, effectiveSource, notice);
+      renderSubscriptionFeedGroups(container, videos);
+      const count = videos.length;
+      const srcLabel = effectiveSource === "account" ? "账号云端订阅" : "本地订阅";
       statusEl.textContent = count > 0
-        ? `已加载 ${count} 条订阅动态。`
-        : "暂无订阅动态。";
+        ? `已从${srcLabel}加载 ${count} 条订阅动态。`
+        : `${srcLabel}暂无动态。`;
       announce(statusEl.textContent);
     } catch (err) {
       statusEl.textContent = `加载订阅动态失败：${err}`;
@@ -843,14 +892,23 @@
     if (!ul) return;
     ul.innerHTML = "";
     try {
-      const subs = await callBackend("get_subscriptions");
-      if (!subs || subs.length === 0) {
+      const requestedSource = state.subsSource || null;
+      const res = await callBackend("get_subscriptions", { source: requestedSource });
+      const subs = Array.isArray(res) ? res : (res && res.items) || [];
+      const effectiveSource = (res && res.effective_source) || (state.authSignedIn ? "account" : "local");
+      const signedIn = res && typeof res.signed_in === "boolean" ? res.signed_in : state.authSignedIn;
+      const notice = (res && res.notice) || null;
+      syncSubsSourceControls(signedIn, effectiveSource, notice);
+      if (subs.length === 0) {
         const li = document.createElement("li");
-        li.textContent = "还没有订阅任何频道。";
+        li.textContent = effectiveSource === "account"
+          ? "账号云端订阅列表为空。"
+          : "本地还没有订阅任何频道。";
         ul.appendChild(li);
         announce(li.textContent);
         return;
       }
+      const isAccount = effectiveSource === "account";
       for (const s of subs) {
         const li = document.createElement("li");
         li.className = "video-item video-item-row";
@@ -859,18 +917,26 @@
         chBtn.className = "channel-link-btn";
         chBtn.textContent = s.name;
         chBtn.addEventListener("click", () => openChannel(s.channel_id, s.name));
-        const unsub = document.createElement("button");
-        unsub.type = "button";
-        unsub.textContent = "取消订阅";
-        unsub.addEventListener("click", async () => {
-          await callBackend("unsubscribe", { channelId: s.channel_id });
-          announce(`已取消订阅 ${s.name}`);
-          loadSubscriptionsManage();
-        });
-        li.append(chBtn, unsub);
+        if (isAccount) {
+          const badge = document.createElement("span");
+          badge.className = "video-meta";
+          badge.textContent = "云端订阅";
+          li.append(chBtn, badge);
+        } else {
+          const unsub = document.createElement("button");
+          unsub.type = "button";
+          unsub.textContent = "取消订阅";
+          unsub.addEventListener("click", async () => {
+            await callBackend("unsubscribe", { channelId: s.channel_id });
+            announce(`已取消订阅 ${s.name}`);
+            loadSubscriptionsManage();
+          });
+          li.append(chBtn, unsub);
+        }
         ul.appendChild(li);
       }
-      announce(`已加载 ${subs.length} 个订阅频道。`);
+      const srcLabel = isAccount ? "账号云端订阅" : "本地订阅";
+      announce(`已加载 ${subs.length} 个${srcLabel}频道。`);
     } catch (err) {
       announce(`加载订阅失败：${err}`);
     }
@@ -1768,6 +1834,8 @@
       if (statusEl) statusEl.textContent = msg;
       announce(msg);
       input.value = "";
+      state.subsSource = "local";
+      state.subsTab = "manage";
       await loadSubscriptions();
     } catch (err) {
       const msg = `导入失败：${err}`;
@@ -1794,7 +1862,13 @@
     const nameEl = document.getElementById("auth-account-name");
     if (!statusText || !signedOutBox || !pendingBox || !signedInBox) return;
 
-    if (info && info.signed_in) {
+    const signedIn = !!(info && info.signed_in);
+    const changed = state.authSignedIn !== signedIn;
+    state.authSignedIn = signedIn;
+    if (changed) {
+      state.subsSource = null;
+    }
+    if (signedIn) {
       const display = [info.name || "YouTube 账号", info.handle ? `(${info.handle})` : ""].filter(Boolean).join(" ");
       statusText.textContent = `已登录：${display}`;
       if (nameEl) nameEl.textContent = display;
@@ -1807,6 +1881,7 @@
       pendingBox.hidden = true;
       signedInBox.hidden = true;
     }
+    syncSubsSourceControls(signedIn, state.subsSource || (signedIn ? "account" : "local"), null);
   }
 
   async function refreshAuthStatus() {
@@ -1991,6 +2066,259 @@
     announce(state.settings.captions_enabled ? "字幕已开启" : "字幕已关闭");
   }
 
+
+  const DOWNLOAD_FORMAT_LABELS = {
+    audio: "仅音频",
+    "1080": "1080p",
+    "720": "720p",
+    "480": "480p",
+    best: "最高画质",
+    mp4: "MP4 1080p",
+    "mp4-720": "MP4 720p",
+    "mp4-480": "MP4 480p",
+    "mp4-360": "MP4 360p",
+    txt: "文稿 .txt",
+    srt: "字幕 .srt",
+  };
+
+  function formatDownloadStatusLabel(status) {
+    switch (status) {
+      case "queued": return "等待中";
+      case "running": return "下载中";
+      case "done": return "已完成";
+      case "failed": return "失败";
+      case "cancelled": return "已取消";
+      default: return status || "";
+    }
+  }
+
+  function stopDownloadsPoll() {
+    if (state.downloadsPollTimer) {
+      clearTimeout(state.downloadsPollTimer);
+      state.downloadsPollTimer = null;
+    }
+  }
+
+  function scheduleDownloadsPoll(force = false) {
+    stopDownloadsPoll();
+    if (force || state.currentView === "downloads" || state.downloadsHasActive || state.toolsBusy) {
+      state.downloadsPollTimer = setTimeout(async () => {
+        await refreshDownloadsView();
+        if (state.currentView === "downloads" || state.downloadsHasActive || state.toolsBusy) {
+          scheduleDownloadsPoll(false);
+        } else {
+          stopDownloadsPoll();
+        }
+      }, 1500);
+    }
+  }
+
+  function renderDownloadToolsStatus(dto) {
+    const statusEl = document.getElementById("download-tools-status");
+    const ytdlpBtn = document.getElementById("install-ytdlp-btn");
+    const ffmpegBtn = document.getElementById("install-ffmpeg-btn");
+    if (!statusEl || !dto) return;
+
+    const describeTool = (name, t) => {
+      if (t.fetching) {
+        return t.unpacking ? `${name}：正在解压…` : `${name}：正在下载 ${t.progress || 0}%…`;
+      }
+      if (t.installed) return `${name}：已就绪（${t.path}）`;
+      if (t.error) return `${name}：安装失败（${t.error}）`;
+      return `${name}：未安装（约 ${t.size_hint}）`;
+    };
+
+    statusEl.textContent = `${describeTool("yt-dlp", dto.ytdlp)} ｜ ${describeTool("ffmpeg", dto.ffmpeg)} ｜ 下载目录：${dto.download_dir}`;
+    state.toolsBusy = !!(dto.ytdlp.fetching || dto.ffmpeg.fetching);
+
+    if (ytdlpBtn) {
+      ytdlpBtn.disabled = !!dto.ytdlp.fetching;
+      ytdlpBtn.textContent = dto.ytdlp.installed
+        ? "重新安装 / 更新 yt-dlp"
+        : `安装 yt-dlp（${dto.ytdlp.size_hint}）`;
+    }
+    if (ffmpegBtn) {
+      ffmpegBtn.disabled = !!dto.ffmpeg.fetching;
+      ffmpegBtn.textContent = dto.ffmpeg.installed
+        ? "重新安装 / 更新 ffmpeg"
+        : `安装 ffmpeg（${dto.ffmpeg.size_hint}）`;
+    }
+  }
+
+  function renderDownloadsList(jobs) {
+    const ul = document.getElementById("downloads-list");
+    const statusEl = document.getElementById("downloads-status");
+    if (!ul) return;
+    ul.innerHTML = "";
+    const list = Array.isArray(jobs) ? jobs : [];
+    state.downloadsHasActive = list.some((j) => j.status === "queued" || j.status === "running");
+
+    if (list.length === 0) {
+      const li = document.createElement("li");
+      li.className = "status-text";
+      li.textContent = "暂无下载任务。";
+      ul.appendChild(li);
+      if (statusEl) statusEl.textContent = "";
+      return;
+    }
+
+    const activeCount = list.filter((j) => j.status === "queued" || j.status === "running").length;
+    if (statusEl) {
+      statusEl.textContent = activeCount > 0
+        ? `共 ${list.length} 个任务，其中 ${activeCount} 个正在进行。`
+        : `共 ${list.length} 个下载记录。`;
+    }
+
+    for (const j of list) {
+      const li = document.createElement("li");
+      li.className = "video-item";
+
+      const title = document.createElement("div");
+      title.className = "video-title";
+      title.textContent = j.title || j.video_id;
+
+      const fmtLabel = DOWNLOAD_FORMAT_LABELS[j.format] || j.format;
+      const pct = Math.round(Number(j.progress) || 0);
+      const meta = document.createElement("div");
+      meta.className = "video-meta";
+      const parts = [fmtLabel, formatDownloadStatusLabel(j.status)];
+      if (j.status === "running") parts.push(`${pct}%`);
+      if (j.detail && j.detail !== formatDownloadStatusLabel(j.status)) parts.push(j.detail);
+      if (j.channel) parts.push(j.channel);
+      meta.textContent = parts.join(" · ");
+
+      li.append(title, meta);
+
+      if (j.status === "running" || j.status === "queued") {
+        const prog = document.createElement("progress");
+        prog.className = "download-progress";
+        prog.max = 100;
+        prog.value = pct;
+        prog.setAttribute("aria-label", `${j.title} 下载进度 ${pct}%`);
+        li.appendChild(prog);
+      }
+
+      if (j.status === "failed" && j.error) {
+        const errEl = document.createElement("div");
+        errEl.className = "status-text";
+        errEl.textContent = `错误：${j.error}`;
+        li.appendChild(errEl);
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "download-job-actions";
+
+      if (j.status === "queued" || j.status === "running") {
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = "取消";
+        cancelBtn.addEventListener("click", async () => {
+          try {
+            await callBackend("cancel_download", { id: j.id });
+            announce(`已请求取消：${j.title}`);
+            refreshDownloadsView();
+          } catch (err) {
+            announce(`取消失败：${err}`);
+          }
+        });
+        actions.appendChild(cancelBtn);
+      } else {
+        if (j.status === "done" && j.path) {
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.textContent = "打开所在目录";
+          openBtn.addEventListener("click", async () => {
+            try {
+              await callBackend("open_download_folder", { path: j.path });
+            } catch (err) {
+              announce(`打开目录失败：${err}`);
+            }
+          });
+          actions.appendChild(openBtn);
+        }
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.textContent = "移除";
+        removeBtn.addEventListener("click", async () => {
+          try {
+            await callBackend("remove_download", { id: j.id });
+            announce(`已移除记录：${j.title}`);
+            refreshDownloadsView();
+          } catch (err) {
+            announce(`移除失败：${err}`);
+          }
+        });
+        actions.appendChild(removeBtn);
+      }
+
+      li.appendChild(actions);
+      ul.appendChild(li);
+    }
+  }
+
+  async function refreshDownloadsView() {
+    try {
+      const [tools, jobs] = await Promise.all([
+        callBackend("get_download_tools_status"),
+        callBackend("list_downloads"),
+      ]);
+      renderDownloadToolsStatus(tools);
+      renderDownloadsList(jobs);
+    } catch (err) {
+      const statusEl = document.getElementById("download-tools-status");
+      if (statusEl) statusEl.textContent = `获取下载状态失败：${err}`;
+    }
+  }
+
+  async function triggerInstallTool(tool) {
+    const label = tool === "ytdlp" ? "yt-dlp" : "ffmpeg";
+    try {
+      const dto = await callBackend("install_download_tool", { tool });
+      renderDownloadToolsStatus(dto);
+      announce(`已开始下载安装 ${label}，完成后状态会自动更新。`);
+      scheduleDownloadsPoll(true);
+    } catch (err) {
+      announce(`安装 ${label} 失败：${err}`);
+    }
+  }
+
+  async function startDownloadFromUI({ videoId, title, channel, format, statusElId }) {
+    const statusEl = document.getElementById(statusElId);
+    if (!videoId) {
+      const msg = "当前没有可下载的视频或曲目。";
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = msg;
+      }
+      announce(msg);
+      return;
+    }
+    const fmtLabel = DOWNLOAD_FORMAT_LABELS[format] || format;
+    try {
+      await callBackend("start_download", {
+        videoId,
+        title: title || videoId,
+        channel: channel || "",
+        format,
+      });
+      const msg = `已加入下载队列：${title || videoId}（${fmtLabel}）。可在“下载”页查看进度。`;
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = msg;
+      }
+      announce(msg);
+      state.downloadsHasActive = true;
+      scheduleDownloadsPoll(false);
+    } catch (err) {
+      const msg = `创建下载任务失败：${err}`;
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = msg;
+      }
+      announce(msg);
+    }
+  }
+
   function bindEvents() {
     document.getElementById("search-form").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -2007,6 +2335,9 @@
     document.getElementById("nav-music").addEventListener("click", openMusic);
     document.getElementById("nav-subs").addEventListener("click", loadSubscriptions);
     document.getElementById("nav-history").addEventListener("click", loadHistory);
+    document.getElementById("nav-downloads").addEventListener("click", () => {
+      setView("downloads");
+    });
     document.getElementById("nav-settings").addEventListener("click", () => {
       populateSettingsForm();
       refreshAuthStatus();
@@ -2119,6 +2450,58 @@
       }
     });
 
+    const subsSourceSelect = document.getElementById("subs-source-select");
+    if (subsSourceSelect) {
+      subsSourceSelect.addEventListener("change", (e) => {
+        const val = e.target.value;
+        if (val === "account" && !state.authSignedIn) {
+          e.target.value = "local";
+          state.subsSource = "local";
+          syncSubsSourceControls(false, "local", "请先在设置中登录 Google / YouTube 账号后查看云端订阅。");
+          announce("请先登录账号后查看云端订阅。");
+          return;
+        }
+        state.subsSource = val;
+        if (state.subsTab === "manage") loadSubscriptionsManage();
+        else loadSubscriptionFeed(false);
+      });
+    }
+    document.getElementById("watch-download-btn").addEventListener("click", () => {
+      if (!state.currentVideo) return;
+      const fmt = document.getElementById("watch-download-format").value || "1080";
+      startDownloadFromUI({
+        videoId: state.currentVideo.id,
+        title: state.currentVideo.title,
+        channel: state.currentVideo.author || "",
+        format: fmt,
+        statusElId: "watch-download-status",
+      });
+    });
+    document.getElementById("music-download-btn").addEventListener("click", () => {
+      const cur = state.music.items[state.music.index];
+      const info = state.music.currentInfo;
+      const videoId = (info && info.id) || (cur && cur.id) || "";
+      const title = (info && info.title) || (cur && cur.title) || "";
+      const channel = (info && info.author) || (cur && cur.channel_name) || "";
+      const fmt = document.getElementById("music-download-format").value || "audio";
+      startDownloadFromUI({
+        videoId,
+        title,
+        channel,
+        format: fmt,
+        statusElId: "music-download-status",
+      });
+    });
+    document.getElementById("install-ytdlp-btn").addEventListener("click", () => triggerInstallTool("ytdlp"));
+    document.getElementById("install-ffmpeg-btn").addEventListener("click", () => triggerInstallTool("ffmpeg"));
+    document.getElementById("refresh-downloads-btn").addEventListener("click", refreshDownloadsView);
+    document.getElementById("open-downloads-dir-btn").addEventListener("click", async () => {
+      try {
+        await callBackend("open_download_folder", { path: null });
+      } catch (err) {
+        announce(`打开下载文件夹失败：${err}`);
+      }
+    });
     document.getElementById("subs-tab-feed").addEventListener("click", () => switchSubsTab("feed", { load: true }));
     document.getElementById("subs-tab-manage").addEventListener("click", () => switchSubsTab("manage", { load: true }));
     document.getElementById("subs-feed-refresh-btn").addEventListener("click", () => loadSubscriptionFeed(true));

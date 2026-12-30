@@ -366,7 +366,12 @@ pub fn effective_download_dir() -> PathBuf {
     if !raw.is_empty() {
         return PathBuf::from(raw);
     }
-    dirs::download_dir().unwrap_or_else(|| store::data_dir().join("downloads"))
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("Downloads")))
+        .unwrap_or_else(|| store::data_dir().join("downloads"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 pub fn sanitize(s: &str) -> String {

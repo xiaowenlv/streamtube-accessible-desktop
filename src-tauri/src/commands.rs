@@ -89,6 +89,14 @@ pub struct VideoInfoDto {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct VideoExtrasDto {
+    pub title_override: Option<String>,
+    pub likes: Option<String>,
+    pub dislikes: Option<String>,
+    pub sponsor_segments: Vec<SponsorSegmentDto>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct CommentDto {
     pub id: String,
     pub author: String,
@@ -361,50 +369,32 @@ pub async fn get_video_info(
     *state.last_video_id.lock() = Some(video_id.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let settings = store::settings_snapshot();
-        let watch = innertube::watch_page(&video_id, None).map_err(|e| e.to_string())?;
-        let stream_info = streams::get_streams(&video_id).map_err(|e| e.to_string())?;
+        let (watch_res, streams_res) = std::thread::scope(|s| {
+            let w_handle = s.spawn(|| {
+                innertube::watch_page(&video_id, None).map_err(|e| e.to_string())
+            });
+            let st_handle = s.spawn(|| {
+                streams::get_streams(&video_id).map_err(|e| e.to_string())
+            });
+            let w = w_handle
+                .join()
+                .unwrap_or_else(|_| Err("watch_page thread panicked".to_string()));
+            let st = st_handle
+                .join()
+                .unwrap_or_else(|_| Err("get_streams thread panicked".to_string()));
+            (w, st)
+        });
+        let watch = watch_res?;
+        let stream_info = streams_res?;
 
-        let mut title = if !watch.title.is_empty() {
+        let title = if !watch.title.is_empty() {
             watch.title.clone()
         } else {
             stream_info.title.clone()
         };
-        let original_title = if settings.dearrow_titles {
-            services::dearrow_branding(&video_id)
-                .and_then(|b| b.title)
-                .map(|new_title| std::mem::replace(&mut title, new_title))
-        } else {
-            None
-        };
-
-        let dislikes_text = if settings.ryd {
-            services::ryd_votes(&video_id)
-                .ok()
-                .map(|v| services::compact_count(v.dislikes))
-        } else {
-            None
-        };
-
-        let sponsor_segments = if settings.sponsorblock {
-            let cats: Vec<String> = settings
-                .sb_actions
-                .iter()
-                .filter(|(_, act)| act.as_str() != "off")
-                .map(|(cat, _)| cat.clone())
-                .collect();
-            let active_cats = if cats.is_empty() {
-                vec!["sponsor".to_string(), "selfpromo".to_string(), "intro".to_string(), "outro".to_string()]
-            } else {
-                cats
-            };
-            services::sponsor_segments(&video_id, &settings.sponsorblock_server, &active_cats)
-                .unwrap_or_default()
-                .into_iter()
-                .map(map_segment)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let original_title: Option<String> = None;
+        let dislikes_text: Option<String> = None;
+        let sponsor_segments: Vec<SponsorSegmentDto> = Vec::new();
 
         // Prefer MP4 (H.264/AAC) for reliable native playback in Windows WebView2.
         let muxed_best = stream_info
@@ -536,6 +526,87 @@ pub async fn get_video_info(
 }
 
 #[tauri::command]
+pub async fn get_video_extras(video_id: String) -> Result<VideoExtrasDto, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = store::settings_snapshot();
+        let want_dearrow = settings.dearrow_titles;
+        let want_ryd = settings.ryd;
+        let want_sb = settings.sponsorblock;
+        let sb_server = settings.sponsorblock_server.clone();
+        let active_cats = if want_sb {
+            let cats: Vec<String> = settings
+                .sb_actions
+                .iter()
+                .filter(|(_, act)| act.as_str() != "off")
+                .map(|(cat, _)| cat.clone())
+                .collect();
+            if cats.is_empty() {
+                vec![
+                    "sponsor".to_string(),
+                    "selfpromo".to_string(),
+                    "intro".to_string(),
+                    "outro".to_string(),
+                ]
+            } else {
+                cats
+            }
+        } else {
+            Vec::new()
+        };
+
+        let (title_override, likes, dislikes, sponsor_segments) = std::thread::scope(|s| {
+            let dearrow_handle = if want_dearrow {
+                Some(s.spawn(|| services::dearrow_branding(&video_id).and_then(|b| b.title)))
+            } else {
+                None
+            };
+            let ryd_handle = if want_ryd {
+                Some(s.spawn(|| {
+                    services::ryd_votes(&video_id).ok().map(|v| {
+                        (
+                            services::compact_count(v.likes),
+                            services::compact_count(v.dislikes),
+                        )
+                    })
+                }))
+            } else {
+                None
+            };
+            let sb_handle = if want_sb {
+                Some(s.spawn(|| {
+                    services::sponsor_segments(&video_id, &sb_server, &active_cats)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(map_segment)
+                        .collect::<Vec<_>>()
+                }))
+            } else {
+                None
+            };
+
+            let title_override = dearrow_handle.and_then(|h| h.join().ok().flatten());
+            let (likes, dislikes) = match ryd_handle.and_then(|h| h.join().ok().flatten()) {
+                Some((l, d)) => (Some(l), Some(d)),
+                None => (None, None),
+            };
+            let sponsor_segments = sb_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            (title_override, likes, dislikes, sponsor_segments)
+        });
+
+        Ok(VideoExtrasDto {
+            title_override,
+            likes,
+            dislikes,
+            sponsor_segments,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub async fn get_comments(token: String) -> Result<CommentPageDto, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let page = innertube::comments(&token).map_err(|e| e.to_string())?;
@@ -565,6 +636,26 @@ pub async fn get_comments(token: String) -> Result<CommentPageDto, String> {
 #[tauri::command]
 pub fn get_subscriptions() -> Vec<Subscription> {
     store::subscriptions()
+}
+
+#[tauri::command]
+pub async fn get_subscription_feed(force_refresh: bool) -> Result<Vec<VideoItem>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let subs = store::subscriptions();
+        if subs.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !force_refresh {
+            let (cached, _) = feed::cached_feed(None);
+            if !cached.is_empty() {
+                return Ok(cached);
+            }
+        }
+        let (fresh, _) = feed::refresh(None, |_, _| {});
+        Ok(fresh)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

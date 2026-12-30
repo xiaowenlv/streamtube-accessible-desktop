@@ -122,6 +122,16 @@
           <button type="button" id="music-play-pause-btn">播放 / 暂停（空格）</button>
           <button type="button" id="music-next-btn">下一首</button>
           <button type="button" id="music-mute-btn" aria-pressed="false">静音（M）</button>
+          <label for="music-speed-select" class="sr-only">音乐播放速度</label>
+          <select id="music-speed-select" aria-label="音乐播放速度">
+            <option value="0.5">0.5 倍速</option>
+            <option value="0.75">0.75 倍速</option>
+            <option value="1" selected>1.0 倍速</option>
+            <option value="1.25">1.25 倍速</option>
+            <option value="1.5">1.5 倍速</option>
+            <option value="1.75">1.75 倍速</option>
+            <option value="2">2.0 倍速</option>
+          </select>
           <button type="button" id="music-open-watch-btn">打开完整播放页</button>
         </div>
       </div>
@@ -133,17 +143,31 @@
     </section>
 
     <section id="subs-view" aria-labelledby="subs-heading" hidden>
-      <h2 id="subs-heading" tabindex="-1">已订阅频道</h2>
-      <div class="detail-section import-section" role="region" aria-labelledby="import-heading">
-        <h3 id="import-heading">导入订阅文件</h3>
-        <div class="field">
-          <label for="import-file-input">选择文件（支持 YouTube Takeout CSV、NewPipe JSON、FreeTube .db、OPML、Stream Tube 备份 JSON）</label>
-          <input type="file" id="import-file-input" accept=".json,.csv,.opml,.xml,.db,.txt" />
-        </div>
-        <button type="button" id="import-sub-btn">导入所选文件</button>
-        <div id="import-status" class="status-text" role="status" aria-live="polite"></div>
+      <h2 id="subs-heading" tabindex="-1">订阅</h2>
+      <div class="channel-tabs" role="tablist" aria-label="订阅页面标签">
+        <button type="button" id="subs-tab-feed" role="tab" aria-selected="true" aria-controls="subs-panel-feed">订阅动态</button>
+        <button type="button" id="subs-tab-manage" role="tab" aria-selected="false" aria-controls="subs-panel-manage">管理频道</button>
       </div>
-      <ul id="subs-list" class="simple-list" aria-label="订阅频道列表"></ul>
+      <div id="subs-panel-feed" role="tabpanel" aria-labelledby="subs-tab-feed">
+        <div class="section-bar">
+          <h3 id="subs-feed-heading">最新视频</h3>
+          <button type="button" id="subs-feed-refresh-btn">刷新动态</button>
+        </div>
+        <div id="subs-feed-status" class="status-text" role="status" aria-live="polite"></div>
+        <div id="subs-feed-container"></div>
+      </div>
+      <div id="subs-panel-manage" role="tabpanel" aria-labelledby="subs-tab-manage" hidden>
+        <div class="detail-section import-section" role="region" aria-labelledby="import-heading">
+          <h3 id="import-heading">导入订阅文件</h3>
+          <div class="field">
+            <label for="import-file-input">选择文件（支持 YouTube Takeout CSV、NewPipe JSON、FreeTube .db、OPML、Stream Tube 备份 JSON）</label>
+            <input type="file" id="import-file-input" accept=".json,.csv,.opml,.xml,.db,.txt" />
+          </div>
+          <button type="button" id="import-sub-btn">导入所选文件</button>
+          <div id="import-status" class="status-text" role="status" aria-live="polite"></div>
+        </div>
+        <ul id="subs-list" class="simple-list" aria-label="订阅频道列表"></ul>
+      </div>
     </section>
 
     <section id="history-view" aria-labelledby="history-heading" hidden>

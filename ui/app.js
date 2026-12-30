@@ -37,7 +37,9 @@
     mediaEl: null,
     hlsInstance: null,
     shouldAutoplay: false,
-    playbackRate: 1.0,
+    videoPlaybackRate: 1.0,
+    musicPlaybackRate: 1.0,
+    subsTab: "feed",
     commentsContinuation: null,
     skippedUuids: new Set(),
     progressTimer: null,
@@ -77,11 +79,17 @@
     },
   };
 
-  const PLAYBACK_RATE_KEY = "streamtube_playback_rate";
+  const VIDEO_PLAYBACK_RATE_KEY = "streamtube_video_playback_rate";
+  const MUSIC_PLAYBACK_RATE_KEY = "streamtube_music_playback_rate";
 
-  function loadSavedPlaybackRate() {
+  function clampPlaybackRate(rate) {
+    return Number.isFinite(rate) && rate >= 0.25 && rate <= 4.0 ? rate : 1.0;
+  }
+
+  function loadSavedPlaybackRate(mode = "video") {
+    const key = mode === "music" ? MUSIC_PLAYBACK_RATE_KEY : VIDEO_PLAYBACK_RATE_KEY;
     try {
-      const raw = window.localStorage.getItem(PLAYBACK_RATE_KEY);
+      const raw = window.localStorage.getItem(key);
       if (raw !== null) {
         const parsed = parseFloat(raw);
         if (Number.isFinite(parsed) && parsed >= 0.25 && parsed <= 4.0) {
@@ -92,23 +100,24 @@
     return 1.0;
   }
 
-  function savePlaybackRate(rate) {
-    const valid = Number.isFinite(rate) && rate >= 0.25 && rate <= 4.0 ? rate : 1.0;
-    state.playbackRate = valid;
+  function savePlaybackRate(rate, mode = "video") {
+    const valid = clampPlaybackRate(rate);
+    const key = mode === "music" ? MUSIC_PLAYBACK_RATE_KEY : VIDEO_PLAYBACK_RATE_KEY;
+    if (mode === "music") state.musicPlaybackRate = valid;
+    else state.videoPlaybackRate = valid;
     try {
-      window.localStorage.setItem(PLAYBACK_RATE_KEY, String(valid));
+      window.localStorage.setItem(key, String(valid));
     } catch (_) {}
     return valid;
   }
 
-  function syncSpeedControl() {
-    const select = document.getElementById("speed-select");
+  function syncSpeedSelect(selectId, rate) {
+    const select = document.getElementById(selectId);
     if (!select) return;
-    const rateStr = String(state.playbackRate);
-    const hasOption = Array.from(select.options).some((opt) => parseFloat(opt.value) === state.playbackRate);
-    if (hasOption) {
-      const match = Array.from(select.options).find((opt) => parseFloat(opt.value) === state.playbackRate);
-      if (match) select.value = match.value;
+    const rateStr = String(rate);
+    const match = Array.from(select.options).find((opt) => parseFloat(opt.value) === rate);
+    if (match) {
+      select.value = match.value;
     } else {
       const opt = document.createElement("option");
       opt.value = rateStr;
@@ -118,14 +127,36 @@
     }
   }
 
-  function applyPlaybackRate(el) {
+  function syncSpeedControl(mode = null) {
+    if (!mode || mode === "video") {
+      syncSpeedSelect("speed-select", state.videoPlaybackRate);
+    }
+    if (!mode || mode === "music") {
+      syncSpeedSelect("music-speed-select", state.musicPlaybackRate);
+    }
+  }
+
+  function applyPlaybackRate(el, mode = "video") {
     if (!el) return;
+    const rate = mode === "music" ? state.musicPlaybackRate : state.videoPlaybackRate;
     try {
-      el.playbackRate = state.playbackRate;
+      el.playbackRate = clampPlaybackRate(rate);
     } catch (_) {}
   }
 
+  const ZH_CN_OVERRIDES = {
+    "Shorts": "短视频",
+    "Music": "音乐",
+    "YouTube history": "YouTube 历史",
+    "Non-music section": "非音乐部分",
+    "Hide Shorts": "隐藏短视频",
+  };
+
   function t(key, fallback) {
+    const lang = (state.settings && state.settings.app_language) || "zh-CN";
+    if (lang.toLowerCase().startsWith("zh-cn") && Object.prototype.hasOwnProperty.call(ZH_CN_OVERRIDES, key)) {
+      return ZH_CN_OVERRIDES[key];
+    }
     const val = state.messages && state.messages[key];
     if (typeof val === "string" && val.length > 0) return val;
     return fallback !== undefined ? fallback : key;
@@ -151,7 +182,7 @@
     setText("search-btn", isZh ? "搜索" : "Search");
     setText("back-btn", isZh ? "返回列表（Esc）" : `${t("Back", "Back")} (Esc)`);
     setText("channel-back-btn", isZh ? "返回上一页（Esc）" : `${t("Back", "Back")} (Esc)`);
-    setText("subs-heading", isZh ? "已订阅频道" : t("Subscriptions", "Subscriptions"));
+    setText("subs-heading", isZh ? "订阅" : t("Subscriptions", "Subscriptions"));
     setText("history-heading", isZh ? "观看历史" : t("History", "History"));
     setText("shorts-heading", t("Shorts", isZh ? "短视频" : "Shorts"));
     setText("music-heading", isZh ? "音乐模式（仅音频）" : "Music (audio only)");
@@ -271,8 +302,8 @@
     const idMap = {
       home: "video-list",
       search: "video-list",
-      subscriptions: "subs-list",
-      subs: "subs-list",
+      subscriptions: state.subsTab === "manage" ? "subs-list" : "subs-feed-container",
+      subs: state.subsTab === "manage" ? "subs-list" : "subs-feed-container",
       history: "history-list",
       channel: "channel-video-list",
       shorts: "shorts-list",
@@ -699,9 +730,117 @@
     }
   }
 
-  async function loadSubscriptions() {
-    setView("subscriptions");
+  function classifyFeedDay(video, nowSec, startTodaySec, startYesterdaySec, startWeekSec, startMonthSec) {
+    const ts = Number(video && video.published_ts);
+    if (Number.isFinite(ts) && ts > 0) {
+      if (ts >= startTodaySec) return "今天";
+      if (ts >= startYesterdaySec) return "昨天";
+      if (ts >= startWeekSec) return "本周";
+      if (ts >= startMonthSec) return "本月";
+      return "更早";
+    }
+    const text = String((video && video.published_text) || "").toLowerCase();
+    if (!text) return "更早";
+    if (
+      text.includes("秒") || text.includes("分钟") || text.includes("小时") ||
+      text.includes("刚刚") || text.includes("今天") ||
+      text.includes("sec") || text.includes("min") || text.includes("hour") ||
+      text.includes("today") || text.includes("just now")
+    ) {
+      return "今天";
+    }
+    if (text.includes("昨天") || text.includes("yesterday")) return "昨天";
+    const dayMatch = text.match(/(\d+)\s*(?:天|day)/);
+    if (dayMatch) {
+      const days = parseInt(dayMatch[1], 10);
+      if (days <= 1) return "昨天";
+      if (days < 7) return "本周";
+      if (days < 30) return "本月";
+      return "更早";
+    }
+    if (text.includes("周") || text.includes("week")) return "本月";
+    return "更早";
+  }
+
+  function renderSubscriptionFeedGroups(container, videos) {
+    container.innerHTML = "";
+    if (!videos || videos.length === 0) {
+      const p = document.createElement("p");
+      p.className = "status-text";
+      p.textContent = "暂无订阅动态。请先订阅频道或点击“刷新动态”。";
+      container.appendChild(p);
+      return;
+    }
+
+    const sorted = videos.slice().sort((a, b) => {
+      const ta = Number.isFinite(Number(a && a.published_ts)) ? Number(a.published_ts) : 0;
+      const tb = Number.isFinite(Number(b && b.published_ts)) ? Number(b.published_ts) : 0;
+      return tb - ta;
+    });
+
+    const now = new Date();
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startTodaySec = Math.floor(todayStart.getTime() / 1000);
+    const startYesterdaySec = startTodaySec - 86400;
+    const startWeekSec = startTodaySec - 6 * 86400;
+    const startMonthSec = startTodaySec - 29 * 86400;
+
+    const order = ["今天", "昨天", "本周", "本月", "更早"];
+    const groups = new Map(order.map((label) => [label, []]));
+    for (const v of sorted) {
+      const label = classifyFeedDay(v, nowSec, startTodaySec, startYesterdaySec, startWeekSec, startMonthSec);
+      groups.get(label).push(v);
+    }
+
+    let runningIndex = 0;
+    for (const label of order) {
+      const groupItems = groups.get(label);
+      if (!groupItems || groupItems.length === 0) continue;
+      const sec = document.createElement("section");
+      sec.setAttribute("aria-label", label);
+      const h3 = document.createElement("h3");
+      h3.className = "feed-group-heading";
+      h3.textContent = label;
+      const ul = document.createElement("ul");
+      ul.className = "video-list";
+      ul.setAttribute("aria-label", `${label}的订阅视频`);
+      renderVideoList(ul, groupItems, "", {
+        sourceView: "subscriptions",
+        startIndex: runningIndex,
+      });
+      runningIndex += groupItems.length;
+      sec.append(h3, ul);
+      container.appendChild(sec);
+    }
+  }
+
+  async function loadSubscriptionFeed(forceRefresh = false) {
+    const statusEl = document.getElementById("subs-feed-status");
+    const container = document.getElementById("subs-feed-container");
+    const refreshBtn = document.getElementById("subs-feed-refresh-btn");
+    if (!statusEl || !container) return;
+    if (refreshBtn) refreshBtn.disabled = true;
+    statusEl.textContent = forceRefresh ? "正在刷新订阅动态…" : "正在加载订阅动态…";
+    try {
+      const videos = await callBackend("get_subscription_feed", { forceRefresh: !!forceRefresh });
+      renderSubscriptionFeedGroups(container, videos || []);
+      const count = (videos || []).length;
+      statusEl.textContent = count > 0
+        ? `已加载 ${count} 条订阅动态。`
+        : "暂无订阅动态。";
+      announce(statusEl.textContent);
+    } catch (err) {
+      statusEl.textContent = `加载订阅动态失败：${err}`;
+      announce(statusEl.textContent);
+    } finally {
+      if (refreshBtn) refreshBtn.disabled = false;
+    }
+  }
+
+  async function loadSubscriptionsManage() {
     const ul = document.getElementById("subs-list");
+    if (!ul) return;
     ul.innerHTML = "";
     try {
       const subs = await callBackend("get_subscriptions");
@@ -726,7 +865,7 @@
         unsub.addEventListener("click", async () => {
           await callBackend("unsubscribe", { channelId: s.channel_id });
           announce(`已取消订阅 ${s.name}`);
-          loadSubscriptions();
+          loadSubscriptionsManage();
         });
         li.append(chBtn, unsub);
         ul.appendChild(li);
@@ -735,6 +874,28 @@
     } catch (err) {
       announce(`加载订阅失败：${err}`);
     }
+  }
+
+  function switchSubsTab(tab, options = {}) {
+    const nextTab = tab === "manage" ? "manage" : "feed";
+    state.subsTab = nextTab;
+    const feedTab = document.getElementById("subs-tab-feed");
+    const manageTab = document.getElementById("subs-tab-manage");
+    const feedPanel = document.getElementById("subs-panel-feed");
+    const managePanel = document.getElementById("subs-panel-manage");
+    if (feedTab) feedTab.setAttribute("aria-selected", String(nextTab === "feed"));
+    if (manageTab) manageTab.setAttribute("aria-selected", String(nextTab === "manage"));
+    if (feedPanel) feedPanel.hidden = nextTab !== "feed";
+    if (managePanel) managePanel.hidden = nextTab !== "manage";
+    if (options.load !== false) {
+      if (nextTab === "manage") loadSubscriptionsManage();
+      else loadSubscriptionFeed(false);
+    }
+  }
+
+  async function loadSubscriptions() {
+    setView("subscriptions");
+    switchSubsTab(state.subsTab || "feed", { load: true });
   }
 
   async function loadHistory() {
@@ -793,6 +954,7 @@
     const statusFn = options.setStatus || setMediaStatus;
     const onHlsCreated = options.onHlsCreated || ((h) => { state.hlsInstance = h; });
     const onDestroyHls = options.onDestroyHls || destroyHls;
+    const rateMode = options.rateMode || "video";
     const autoplay = !!options.autoplay;
     const isProxied = picked.url.startsWith("http://127.0.0.1");
     const useHls = isHlsStream(picked);
@@ -824,6 +986,9 @@
 
         const hls = new window.Hls({
           enableWorker: false,
+          startFragPrefetch: true,
+          maxBufferLength: 15,
+          maxMaxBufferLength: 30,
           xhrSetup(xhr) {
             xhr.withCredentials = false;
           },
@@ -836,7 +1001,7 @@
         hls.on(window.Hls.Events.MANIFEST_PARSED, (_event, data) => {
           const levelCount = data && Array.isArray(data.levels) ? data.levels.length : 0;
           statusFn(`HLS 已解析（${levelCount} 个码率档位，${isProxied ? "本地代理" : "直连"}），已就绪…`);
-          applyPlaybackRate(el);
+          applyPlaybackRate(el, rateMode);
           tryAutoplay();
         });
 
@@ -868,7 +1033,7 @@
         el.autoplay = autoplay;
         el.src = picked.url;
         el.addEventListener("loadedmetadata", () => {
-          applyPlaybackRate(el);
+          applyPlaybackRate(el, rateMode);
           tryAutoplay();
         }, { once: true });
       } else {
@@ -905,9 +1070,16 @@
     }
 
     const el = document.createElement(audioOnly ? "audio" : "video");
-    el.controls = true;
     el.preload = "auto";
-    el.setAttribute("aria-label", audioOnly ? `音频播放：${info.title}` : `视频播放：${info.title}`);
+    if (audioOnly) {
+      el.hidden = true;
+      el.setAttribute("aria-hidden", "true");
+      el.tabIndex = -1;
+      container.hidden = true;
+    } else {
+      container.hidden = false;
+      el.setAttribute("aria-label", `视频播放：${info.title}`);
+    }
 
     if (info.captions && info.captions.length > 0) {
       for (const cap of info.captions) {
@@ -921,7 +1093,7 @@
     }
 
     el.volume = Math.max(0, Math.min(1, (state.settings.volume ?? 100) / 100));
-    applyPlaybackRate(el);
+    applyPlaybackRate(el, "video");
     let autoplayTriggered = false;
     const tryAutoplay = () => {
       if (!autoplay || autoplayTriggered || state.currentView !== "watch") return;
@@ -935,7 +1107,7 @@
 
     el.addEventListener("loadedmetadata", () => {
       setMediaStatus(`已就绪：${picked.kind}（${picked.mime}，${isProxied ? "本地代理" : "直连"}）`);
-      applyPlaybackRate(el);
+      applyPlaybackRate(el, "video");
       updateSeekSlider();
       applyCaptionSelection();
       if (state.settings.resume_playback && info.resume_position && info.resume_position > 5) {
@@ -949,7 +1121,7 @@
 
     if (!useHls) {
       el.addEventListener("canplay", () => {
-        applyPlaybackRate(el);
+        applyPlaybackRate(el, "video");
         tryAutoplay();
       }, { once: true });
     }
@@ -960,7 +1132,7 @@
     });
 
     el.addEventListener("play", () => {
-      applyPlaybackRate(el);
+      applyPlaybackRate(el, "video");
       announce("开始播放");
     });
     el.addEventListener("pause", () => {
@@ -988,6 +1160,7 @@
 
     attachHlsOrSrc(el, picked, info, {
       autoplay,
+      rateMode: "video",
       setStatus: setMediaStatus,
       onHlsCreated: (h) => { state.hlsInstance = h; },
       onDestroyHls: destroyHls,
@@ -1098,11 +1271,10 @@
         return;
       }
       const el = document.createElement("video");
-      el.controls = true;
       el.preload = "auto";
       el.volume = Math.max(0, Math.min(1, (state.settings.volume ?? 100) / 100));
       el.setAttribute("aria-label", `短视频播放：${info.title}`);
-      applyPlaybackRate(el);
+      applyPlaybackRate(el, "video");
 
       let autoplayTriggered = false;
       const tryAutoplay = () => {
@@ -1112,7 +1284,7 @@
       };
 
       el.addEventListener("loadedmetadata", () => {
-        applyPlaybackRate(el);
+        applyPlaybackRate(el, "video");
         setShortStatus(`已就绪：${picked.kind}（${picked.mime}）`);
         if (!isHlsStream(picked)) tryAutoplay();
       });
@@ -1130,6 +1302,7 @@
       state.shorts.mediaEl = el;
       attachHlsOrSrc(el, picked, info, {
         autoplay: true,
+        rateMode: "video",
         setStatus: setShortStatus,
         onHlsCreated: (h) => { state.shorts.hlsInstance = h; },
         onDestroyHls: () => { state.shorts.hlsInstance = destroyHlsInstance(state.shorts.hlsInstance); },
@@ -1285,11 +1458,12 @@
         return;
       }
       const el = document.createElement("audio");
-      el.controls = true;
       el.preload = "auto";
+      el.hidden = true;
+      el.setAttribute("aria-hidden", "true");
+      el.tabIndex = -1;
       el.volume = Math.max(0, Math.min(1, (state.settings.volume ?? 100) / 100));
-      el.setAttribute("aria-label", `音频播放：${info.title}`);
-      applyPlaybackRate(el);
+      applyPlaybackRate(el, "music");
 
       let autoplayTriggered = false;
       const tryAutoplay = () => {
@@ -1299,7 +1473,7 @@
       };
 
       el.addEventListener("loadedmetadata", () => {
-        applyPlaybackRate(el);
+        applyPlaybackRate(el, "music");
         setMusicStatus(`音频已就绪：${picked.kind}（${picked.mime}）`);
         if (!isHlsStream(picked)) tryAutoplay();
       });
@@ -1313,10 +1487,12 @@
       });
 
       container.innerHTML = "";
+      container.hidden = true;
       container.appendChild(el);
       state.music.mediaEl = el;
       attachHlsOrSrc(el, picked, info, {
         autoplay: true,
+        rateMode: "music",
         setStatus: setMusicStatus,
         onHlsCreated: (h) => { state.music.hlsInstance = h; },
         onDestroyHls: () => { state.music.hlsInstance = destroyHlsInstance(state.music.hlsInstance); },
@@ -1401,10 +1577,22 @@
     btn.setAttribute("aria-pressed", String(!!state.settings.captions_enabled));
   }
 
+  function renderWatchMeta(info) {
+    const metaTextEl = document.getElementById("watch-meta-text");
+    if (!metaTextEl || !info) return;
+    const parts = [];
+    if (!info.channel_id && info.author) parts.push(info.author);
+    if (info.views_text) parts.push(info.views_text);
+    if (info.date_text) parts.push(info.date_text);
+    if (info.likes_text) parts.push(`赞 ${info.likes_text}`);
+    if (info.dislikes_text) parts.push(`踩 ${info.dislikes_text}`);
+    metaTextEl.textContent = parts.filter(Boolean).join(" · ");
+  }
+
   async function openVideo(videoId) {
     destroyHls();
     state.shouldAutoplay = true;
-    syncSpeedControl();
+    syncSpeedControl("video");
     setView("watch");
     const titleEl = document.getElementById("watch-title");
     const chBtn = document.getElementById("watch-channel-btn");
@@ -1437,13 +1625,7 @@
         chBtn.hidden = true;
       }
 
-      const parts = [];
-      if (!info.channel_id && info.author) parts.push(info.author);
-      if (info.views_text) parts.push(info.views_text);
-      if (info.date_text) parts.push(info.date_text);
-      if (info.likes_text) parts.push(`赞 ${info.likes_text}`);
-      if (info.dislikes_text) parts.push(`踩 ${info.dislikes_text}`);
-      if (metaTextEl) metaTextEl.textContent = parts.filter(Boolean).join(" · ");
+      renderWatchMeta(info);
       descEl.textContent = info.description || "无简介。";
 
       const subBtn = document.getElementById("sub-toggle-btn");
@@ -1493,6 +1675,30 @@
       }
 
       buildMediaElement(info);
+      callBackend("get_video_extras", { videoId })
+        .then((extras) => {
+          if (!extras || !state.currentVideo || state.currentVideo.id !== videoId) return;
+          if (extras.title_override) {
+            state.currentVideo.original_title = state.currentVideo.title;
+            state.currentVideo.title = extras.title_override;
+            titleEl.textContent = extras.title_override;
+            if (state.mediaEl && !state.settings.audio_only) {
+              state.mediaEl.setAttribute("aria-label", `视频播放：${extras.title_override}`);
+            }
+          }
+          if (extras.likes && !state.currentVideo.likes_text) {
+            state.currentVideo.likes_text = extras.likes;
+          }
+          if (extras.dislikes) {
+            state.currentVideo.dislikes_text = extras.dislikes;
+          }
+          renderWatchMeta(state.currentVideo);
+          if (Array.isArray(extras.sponsor_segments)) {
+            state.currentVideo.sponsor_segments = extras.sponsor_segments;
+            checkSponsorBlock();
+          }
+        })
+        .catch(() => {});
       renderVideoList(document.getElementById("related-list"), info.related || [], "暂无相关视频。");
       state.commentsContinuation = info.comments_token || null;
       document.getElementById("load-comments-btn").disabled = !state.commentsContinuation;
@@ -1913,6 +2119,9 @@
       }
     });
 
+    document.getElementById("subs-tab-feed").addEventListener("click", () => switchSubsTab("feed", { load: true }));
+    document.getElementById("subs-tab-manage").addEventListener("click", () => switchSubsTab("manage", { load: true }));
+    document.getElementById("subs-feed-refresh-btn").addEventListener("click", () => loadSubscriptionFeed(true));
     document.getElementById("import-sub-btn").addEventListener("click", handleImportSubscriptions);
     document.getElementById("auth-start-btn").addEventListener("click", startAuthLogin);
     document.getElementById("auth-cancel-btn").addEventListener("click", cancelAuthLogin);
@@ -1954,11 +2163,15 @@
       applyCaptionSelection();
     });
     document.getElementById("speed-select").addEventListener("change", (e) => {
-      const rate = savePlaybackRate(parseFloat(e.target.value) || 1.0);
-      applyPlaybackRate(state.mediaEl);
-      applyPlaybackRate(state.shorts.mediaEl);
-      applyPlaybackRate(state.music.mediaEl);
-      announce(`播放速度已设为 ${rate} 倍`);
+      const rate = savePlaybackRate(parseFloat(e.target.value) || 1.0, "video");
+      applyPlaybackRate(state.mediaEl, "video");
+      applyPlaybackRate(state.shorts.mediaEl, "video");
+      announce(`视频播放速度已设为 ${rate} 倍`);
+    });
+    document.getElementById("music-speed-select").addEventListener("change", (e) => {
+      const rate = savePlaybackRate(parseFloat(e.target.value) || 1.0, "music");
+      applyPlaybackRate(state.music.mediaEl, "music");
+      announce(`音乐播放速度已设为 ${rate} 倍`);
     });
 
     document.getElementById("play-pause-btn").addEventListener("click", togglePlayPause);
@@ -2127,7 +2340,8 @@
   }
 
   async function init() {
-    state.playbackRate = loadSavedPlaybackRate();
+    state.videoPlaybackRate = loadSavedPlaybackRate("video");
+    state.musicPlaybackRate = loadSavedPlaybackRate("music");
     syncSpeedControl();
     bindEvents();
     try {

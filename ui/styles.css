@@ -226,6 +226,10 @@ button[aria-pressed="true"] {
   background: var(--surface);
 }
 
+.media-container audio[hidden] {
+  display: none !important;
+}
+
 .custom-controls {
   display: flex;
   flex-wrap: wrap;
@@ -366,4 +370,10 @@ button[aria-pressed="true"] {
 
 .video-item.active-item {
   border-color: var(--accent);
+}
+
+.feed-group-heading {
+  margin: 16px 0 6px;
+  font-size: 1.05rem;
+  color: var(--fg);
 }

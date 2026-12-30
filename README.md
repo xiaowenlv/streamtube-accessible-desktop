@@ -1,3 +1,5 @@
+[简体中文说明](README.zh-CN.md)
+
 # StreamTube Accessible Desktop
 
 Accessible Windows YouTube desktop client built with **Tauri v2 + WebView2**, reusing the UI-independent Rust backend of [`Avaneesh-Inamdar/Stream-Tube-Desktop`](https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop) v1.2.5 (`2468493`, MIT License).

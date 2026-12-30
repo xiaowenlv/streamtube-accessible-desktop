@@ -363,7 +363,8 @@ fn normalize_format(fmt: &str) -> anyhow::Result<&'static str> {
 pub fn effective_download_dir() -> PathBuf {
     let s = store::settings_snapshot();
     let raw = s.download_dir.trim();
-    if !raw.is_empty() {
+    let legacy = dirs::download_dir().map(|d| d.join("Stream Tube"));
+    if !raw.is_empty() && (s.download_dir_chosen || legacy.as_deref() != Some(Path::new(raw))) {
         return PathBuf::from(raw);
     }
     let dir = std::env::current_exe()

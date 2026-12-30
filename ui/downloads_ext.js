@@ -1,10 +1,13 @@
 (() => {
   "use strict";
 
-  const tauriCore = window.__TAURI__ && window.__TAURI__.core;
-  const origInvoke = tauriCore && typeof tauriCore.invoke === "function"
-    ? tauriCore.invoke.bind(tauriCore)
-    : null;
+  function invokeBackend(cmd, args) {
+    const fn = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
+    if (typeof fn !== "function") {
+      return Promise.reject(new Error("Tauri API unavailable"));
+    }
+    return fn(cmd, args);
+  }
 
   const watchState = {
     videoId: "",
@@ -22,21 +25,13 @@
 
   const batchState = {
     enabled: false,
-    channelId: "",
+    channelKey: "",
     busy: false,
     selected: new Map(), // videoId -> { id, title, channel }
   };
 
-  let observer = null;
-  let viewObserver = null;
-
   function isHidden(el) {
     return !el || el.hidden;
-  }
-
-  function invokeBackend(cmd, args) {
-    if (!origInvoke) return Promise.reject(new Error("Tauri API unavailable"));
-    return origInvoke(cmd, args);
   }
 
   function formatJobStatus(job, fallbackTitle) {
@@ -52,13 +47,9 @@
 
   function openDownloadsPage() {
     const navBtn = document.getElementById("nav-downloads");
-    if (navBtn) {
-      navBtn.click();
-    }
+    if (navBtn) navBtn.click();
     const refreshBtn = document.getElementById("refresh-downloads-btn");
-    if (refreshBtn) {
-      refreshBtn.click();
-    }
+    if (refreshBtn) refreshBtn.click();
     setTimeout(() => {
       const heading = document.getElementById("downloads-heading");
       if (heading) {
@@ -88,32 +79,54 @@
     }
   }
 
-  function pollForVideo(target, viewId, statusId, jumpBtnId) {
+  function pickMatchingJob(list, targetId, targetTitle) {
+    if (targetId) {
+      const byId = list.filter((j) => j && j.video_id === targetId);
+      if (byId.length > 0) return byId;
+    }
+    const cleanTitle = (targetTitle || "").trim();
+    if (cleanTitle) {
+      const byTitle = list.filter((j) => j && (j.title || "").trim() === cleanTitle);
+      if (byTitle.length > 0) return byTitle;
+    }
+    return [];
+  }
+
+  function pollForVideo(target, viewId, statusId, jumpBtnId, titleElId) {
     stopPoll(target);
-    if (!target.videoId) return;
     target.active = true;
-    const polledId = target.videoId;
+    const pollToken = Date.now() + Math.random();
+    target.pollToken = pollToken;
+    let emptyRetries = 0;
 
     const tick = async () => {
-      if (!target.active || target.videoId !== polledId) return;
+      if (!target.active || target.pollToken !== pollToken) return;
       const viewEl = document.getElementById(viewId);
       if (isHidden(viewEl)) {
         stopPoll(target);
         return;
       }
+      const titleEl = document.getElementById(titleElId);
+      const currentTitle = target.title || (titleEl ? titleEl.textContent.trim() : "");
       try {
         const jobs = await invokeBackend("list_downloads");
-        if (!target.active || target.videoId !== polledId) return;
+        if (!target.active || target.pollToken !== pollToken) return;
         const list = Array.isArray(jobs) ? jobs : [];
-        const matching = list.filter((j) => j && j.video_id === polledId);
+        const matching = pickMatchingJob(list, target.videoId, currentTitle);
         if (matching.length === 0) {
-          stopPoll(target);
+          emptyRetries++;
+          if (emptyRetries <= 4) {
+            target.pollTimer = setTimeout(tick, 1000);
+          } else {
+            stopPoll(target);
+          }
           return;
         }
-        // list_downloads returns newest first
+        emptyRetries = 0;
         const activeJob = matching.find((j) => j.status === "running" || j.status === "queued");
         const job = activeJob || matching[0];
-        setStatus(statusId, jumpBtnId, formatJobStatus(job, target.title), true);
+        if (!target.videoId && job.video_id) target.videoId = job.video_id;
+        setStatus(statusId, jumpBtnId, formatJobStatus(job, currentTitle), true);
 
         if (activeJob) {
           target.pollTimer = setTimeout(tick, 1500);
@@ -125,7 +138,15 @@
       }
     };
 
-    target.pollTimer = setTimeout(tick, 600);
+    target.pollTimer = setTimeout(tick, 700);
+  }
+
+  function getChannelKey() {
+    const heading = document.getElementById("channel-heading");
+    const meta = document.getElementById("channel-meta");
+    const h = heading ? heading.textContent.trim() : "";
+    const m = meta ? meta.textContent.trim() : "";
+    return h && h !== "频道主页" ? `${h}|${m}` : h;
   }
 
   function getChannelName() {
@@ -146,27 +167,6 @@
         ? customText
         : (batchState.enabled ? `已选 ${count} 个视频。` : "");
     }
-  }
-
-  function syncBatchUI() {
-    const toggleBtn = document.getElementById("channel-batch-toggle-btn");
-    const bar = document.getElementById("channel-batch-bar");
-    if (toggleBtn) {
-      toggleBtn.setAttribute("aria-pressed", String(batchState.enabled));
-      toggleBtn.textContent = batchState.enabled ? "退出批量下载" : "批量下载";
-    }
-    if (bar) {
-      bar.hidden = !batchState.enabled;
-    }
-    decorateChannelList();
-    updateBatchStatus();
-  }
-
-  function resetBatchMode() {
-    batchState.enabled = false;
-    batchState.busy = false;
-    batchState.selected.clear();
-    syncBatchUI();
   }
 
   function decorateChannelList() {
@@ -208,7 +208,31 @@
     });
   }
 
+  function syncBatchUI() {
+    const toggleBtn = document.getElementById("channel-batch-toggle-btn");
+    const bar = document.getElementById("channel-batch-bar");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-pressed", String(batchState.enabled));
+      toggleBtn.textContent = batchState.enabled ? "退出批量下载" : "批量下载";
+    }
+    if (bar) {
+      bar.hidden = !batchState.enabled;
+    }
+    decorateChannelList();
+    updateBatchStatus();
+  }
+
+  function resetBatchMode() {
+    batchState.enabled = false;
+    batchState.busy = false;
+    batchState.selected.clear();
+    syncBatchUI();
+  }
+
   function selectAllCurrentChannel() {
+    if (!batchState.enabled) {
+      batchState.enabled = true;
+    }
     const ul = document.getElementById("channel-video-list");
     if (!ul) return;
     const channelName = getChannelName();
@@ -219,7 +243,7 @@
       const title = (titleEl ? titleEl.textContent : btn.textContent || videoId).trim();
       batchState.selected.set(videoId, { id: videoId, title, channel: channelName });
     });
-    decorateChannelList();
+    syncBatchUI();
     updateBatchStatus(`已全选当前列表，共 ${batchState.selected.size} 个视频。`);
   }
 
@@ -263,61 +287,58 @@
     updateBatchStatus(summary);
   }
 
-  // Wrap Tauri invoke before app.js captures it
-  if (tauriCore && origInvoke) {
-    tauriCore.invoke = function (cmd, args) {
-      if (cmd === "get_video_info" && args && args.videoId) {
-        const nextId = String(args.videoId);
-        if (watchState.videoId !== nextId) {
-          stopPoll(watchState);
-          watchState.videoId = nextId;
-          watchState.title = "";
-          const statusEl = document.getElementById("watch-download-status");
-          const jumpBtn = document.getElementById("watch-open-downloads-btn");
-          if (statusEl) {
-            statusEl.hidden = true;
-            statusEl.textContent = "";
-          }
-          if (jumpBtn) jumpBtn.hidden = true;
-        }
-      } else if (cmd === "get_channel" && args && args.channelId) {
-        const nextChannelId = String(args.channelId);
-        if (!args.continuation && batchState.channelId && batchState.channelId !== nextChannelId) {
-          resetBatchMode();
-        }
-        batchState.channelId = nextChannelId;
+  function handleVideoClickCapture(ev) {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("button[data-video-id]") : null;
+    if (!btn) return;
+    const videoId = btn.dataset.videoId || "";
+    const titleEl = btn.querySelector(".video-title");
+    const title = (titleEl ? titleEl.textContent : btn.textContent || "").trim();
+    const inMusic = !!btn.closest("#music-view");
+    if (inMusic) {
+      if (musicState.videoId !== videoId) {
+        stopPoll(musicState);
+        musicState.videoId = videoId;
+        musicState.title = title;
       }
-
-      const promise = origInvoke(cmd, args);
-
-      if (cmd === "start_download" && args && args.videoId) {
-        promise.then(() => {
-          const watchView = document.getElementById("watch-view");
-          const musicView = document.getElementById("music-view");
-          if (watchView && !watchView.hidden && args.videoId === watchState.videoId) {
-            watchState.title = args.title || watchState.title || args.videoId;
-            setStatus("watch-download-status", "watch-open-downloads-btn", null, true);
-            pollForVideo(watchState, "watch-view", "watch-download-status", "watch-open-downloads-btn");
-          } else if (musicView && !musicView.hidden) {
-            musicState.videoId = String(args.videoId);
-            musicState.title = args.title || musicState.videoId;
-            setStatus("music-download-status", "music-open-downloads-btn", null, true);
-            pollForVideo(musicState, "music-view", "music-download-status", "music-open-downloads-btn");
-          }
-        }).catch(() => {});
-      } else if (cmd === "get_video_info" && args && args.videoId) {
-        promise.then((info) => {
-          if (info && info.id === watchState.videoId) {
-            watchState.title = info.title || "";
-          }
-        }).catch(() => {});
+    } else if (videoId) {
+      if (watchState.videoId !== videoId) {
+        stopPoll(watchState);
+        watchState.videoId = videoId;
+        watchState.title = title;
+        const jumpBtn = document.getElementById("watch-open-downloads-btn");
+        if (jumpBtn) jumpBtn.hidden = true;
       }
-
-      return promise;
-    };
+    }
   }
 
   function initDom() {
+    // Capture video clicks without touching frozen Tauri globals
+    document.addEventListener("click", handleVideoClickCapture, true);
+
+    const watchDlBtn = document.getElementById("watch-download-btn");
+    if (watchDlBtn) {
+      watchDlBtn.addEventListener("click", () => {
+        const watchTitle = document.getElementById("watch-title");
+        if (!watchState.title && watchTitle) {
+          watchState.title = watchTitle.textContent.trim();
+        }
+        setStatus("watch-download-status", "watch-open-downloads-btn", null, true);
+        pollForVideo(watchState, "watch-view", "watch-download-status", "watch-open-downloads-btn", "watch-title");
+      });
+    }
+
+    const musicDlBtn = document.getElementById("music-download-btn");
+    if (musicDlBtn) {
+      musicDlBtn.addEventListener("click", () => {
+        const musicTitle = document.getElementById("music-now-playing");
+        if (!musicState.title && musicTitle) {
+          musicState.title = musicTitle.textContent.trim();
+        }
+        setStatus("music-download-status", "music-open-downloads-btn", null, true);
+        pollForVideo(musicState, "music-view", "music-download-status", "music-open-downloads-btn", "music-now-playing");
+      });
+    }
+
     const watchJump = document.getElementById("watch-open-downloads-btn");
     if (watchJump) watchJump.addEventListener("click", openDownloadsPage);
 
@@ -331,6 +352,7 @@
         if (!batchState.enabled) {
           batchState.selected.clear();
         }
+        batchState.channelKey = getChannelKey();
         syncBatchUI();
       });
     }
@@ -350,20 +372,37 @@
     const exitBtn = document.getElementById("channel-batch-exit");
     if (exitBtn) exitBtn.addEventListener("click", resetBatchMode);
 
-    const channelList = document.getElementById("channel-video-list");
-    if (channelList && typeof MutationObserver === "function") {
-      observer = new MutationObserver(() => {
-        if (batchState.enabled) {
-          decorateChannelList();
-        }
-      });
-      observer.observe(channelList, { childList: true });
-    }
+    // Ensure initial DOM matches hidden state
+    syncBatchUI();
 
-    const watchView = document.getElementById("watch-view");
-    const musicView = document.getElementById("music-view");
     if (typeof MutationObserver === "function") {
-      viewObserver = new MutationObserver(() => {
+      const channelList = document.getElementById("channel-video-list");
+      if (channelList) {
+        const listObserver = new MutationObserver(() => {
+          if (batchState.enabled) {
+            decorateChannelList();
+          }
+        });
+        listObserver.observe(channelList, { childList: true });
+      }
+
+      const channelHeading = document.getElementById("channel-heading");
+      if (channelHeading) {
+        const chObserver = new MutationObserver(() => {
+          const nextKey = getChannelKey();
+          if (nextKey && nextKey !== "频道主页" && batchState.channelKey && nextKey !== batchState.channelKey) {
+            resetBatchMode();
+          }
+          if (nextKey && nextKey !== "频道主页") {
+            batchState.channelKey = nextKey;
+          }
+        });
+        chObserver.observe(channelHeading, { childList: true, characterData: true, subtree: true });
+      }
+
+      const watchView = document.getElementById("watch-view");
+      const musicView = document.getElementById("music-view");
+      const viewObserver = new MutationObserver(() => {
         if (watchView && watchView.hidden) stopPoll(watchState);
         if (musicView && musicView.hidden) stopPoll(musicState);
       });

@@ -33,6 +33,7 @@
       <button type="button" class="nav-btn" data-view="music" id="nav-music">音乐</button>
       <button type="button" class="nav-btn" data-view="subscriptions" id="nav-subs">订阅</button>
       <button type="button" class="nav-btn" data-view="history" id="nav-history">历史</button>
+      <button type="button" class="nav-btn" data-view="downloads" id="nav-downloads">下载</button>
       <button type="button" class="nav-btn" data-view="settings" id="nav-settings">设置</button>
     </nav>
   </header>
@@ -133,7 +134,23 @@
             <option value="2">2.0 倍速</option>
           </select>
           <button type="button" id="music-open-watch-btn">打开完整播放页</button>
+          <label for="music-download-format" class="sr-only">选择下载格式</label>
+          <select id="music-download-format" aria-label="下载格式">
+            <option value="audio" selected>仅音频（m4a / webm）</option>
+            <option value="1080">视频 1080p（推荐）</option>
+            <option value="720">视频最高 720p</option>
+            <option value="480">视频最高 480p</option>
+            <option value="best">视频最高画质（可达 4K）</option>
+            <option value="mp4">MP4 H.264+AAC 1080p</option>
+            <option value="mp4-720">MP4 H.264+AAC 720p</option>
+            <option value="mp4-480">MP4 H.264+AAC 480p</option>
+            <option value="mp4-360">MP4 H.264+AAC 360p</option>
+            <option value="txt">文稿（.txt）</option>
+            <option value="srt">字幕（.srt）</option>
+          </select>
+          <button type="button" id="music-download-btn">下载</button>
         </div>
+        <div id="music-download-status" class="status-text" role="status" aria-live="polite" hidden></div>
       </div>
       <div id="music-status" class="status-text" role="status" aria-live="polite"></div>
       <ul id="music-list" class="video-list" aria-label="音乐曲目列表"></ul>
@@ -144,6 +161,14 @@
 
     <section id="subs-view" aria-labelledby="subs-heading" hidden>
       <h2 id="subs-heading" tabindex="-1">订阅</h2>
+      <div class="subs-source-bar" role="region" aria-label="订阅来源切换">
+        <label for="subs-source-select">订阅来源</label>
+        <select id="subs-source-select" aria-label="订阅来源">
+          <option value="account">账号云端订阅</option>
+          <option value="local" selected>本地订阅</option>
+        </select>
+        <span id="subs-source-note" class="status-text" role="status" aria-live="polite"></span>
+      </div>
       <div class="channel-tabs" role="tablist" aria-label="订阅页面标签">
         <button type="button" id="subs-tab-feed" role="tab" aria-selected="true" aria-controls="subs-panel-feed">订阅动态</button>
         <button type="button" id="subs-tab-manage" role="tab" aria-selected="false" aria-controls="subs-panel-manage">管理频道</button>
@@ -158,7 +183,7 @@
       </div>
       <div id="subs-panel-manage" role="tabpanel" aria-labelledby="subs-tab-manage" hidden>
         <div class="detail-section import-section" role="region" aria-labelledby="import-heading">
-          <h3 id="import-heading">导入订阅文件</h3>
+          <h3 id="import-heading">导入订阅文件（仅保存到本地订阅，不会覆盖云端订阅）</h3>
           <div class="field">
             <label for="import-file-input">选择文件（支持 YouTube Takeout CSV、NewPipe JSON、FreeTube .db、OPML、Stream Tube 备份 JSON）</label>
             <input type="file" id="import-file-input" accept=".json,.csv,.opml,.xml,.db,.txt" />
@@ -173,6 +198,32 @@
     <section id="history-view" aria-labelledby="history-heading" hidden>
       <h2 id="history-heading" tabindex="-1">观看历史</h2>
       <ul id="history-list" class="video-list" aria-label="观看历史列表"></ul>
+    </section>
+
+    <section id="downloads-view" aria-labelledby="downloads-heading" hidden>
+      <div class="section-bar">
+        <h2 id="downloads-heading" tabindex="-1">下载</h2>
+        <div class="download-header-actions">
+          <button type="button" id="open-downloads-dir-btn">打开下载文件夹</button>
+          <button type="button" id="refresh-downloads-btn">刷新状态</button>
+        </div>
+      </div>
+
+      <section class="detail-section" aria-labelledby="download-tools-heading">
+        <h3 id="download-tools-heading">下载组件状态</h3>
+        <div id="download-tools-status" class="status-text" role="status" aria-live="polite">正在检查 yt-dlp 与 ffmpeg 状态…</div>
+        <div class="watch-actions">
+          <button type="button" id="install-ytdlp-btn">安装 yt-dlp</button>
+          <button type="button" id="install-ffmpeg-btn">安装 ffmpeg</button>
+        </div>
+        <p class="status-text">说明：未安装 yt-dlp 时仍可直接下载仅音频、360p MP4 以及文稿/字幕（.txt / .srt）。</p>
+      </section>
+
+      <section class="detail-section" aria-labelledby="download-jobs-heading">
+        <h3 id="download-jobs-heading">下载任务</h3>
+        <div id="downloads-status" class="status-text" role="status" aria-live="polite"></div>
+        <ul id="downloads-list" class="video-list" aria-label="下载任务列表"></ul>
+      </section>
     </section>
 
     <section id="watch-view" aria-labelledby="watch-title" hidden>
@@ -202,7 +253,23 @@
           <option value="1.75">1.75 倍速</option>
           <option value="2">2.0 倍速</option>
         </select>
+        <label for="watch-download-format" class="sr-only">选择下载格式</label>
+        <select id="watch-download-format" aria-label="下载格式">
+          <option value="1080" selected>1080p（推荐）</option>
+          <option value="mp4">MP4 H.264+AAC 1080p</option>
+          <option value="mp4-720">MP4 H.264+AAC 720p</option>
+          <option value="mp4-480">MP4 H.264+AAC 480p</option>
+          <option value="mp4-360">MP4 H.264+AAC 360p</option>
+          <option value="best">最高画质（可达 4K）</option>
+          <option value="720">最高 720p</option>
+          <option value="480">最高 480p</option>
+          <option value="audio">仅音频（m4a / webm）</option>
+          <option value="txt">文稿（.txt）</option>
+          <option value="srt">字幕（.srt）</option>
+        </select>
+        <button type="button" id="watch-download-btn">下载</button>
       </div>
+      <div id="watch-download-status" class="status-text" role="status" aria-live="polite" hidden></div>
 
       <div id="media-container" class="media-container" aria-label="媒体播放器"></div>
 

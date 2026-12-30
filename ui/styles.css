@@ -405,6 +405,12 @@ button[aria-pressed="true"] {
   margin-top: 6px;
 }
 
+.channel-batch-bar[hidden],
+.download-status-row[hidden],
+[hidden] {
+  display: none !important;
+}
+
 .download-status-row {
   display: flex;
   flex-wrap: wrap;

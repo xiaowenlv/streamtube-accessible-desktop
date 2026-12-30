@@ -60,6 +60,29 @@
         <div id="channel-meta" class="watch-meta"></div>
         <div class="watch-actions">
           <button type="button" id="channel-sub-btn" aria-pressed="false">订阅频道</button>
+          <button type="button" id="channel-batch-toggle-btn" aria-pressed="false">批量下载</button>
+        </div>
+        <div id="channel-batch-bar" class="channel-batch-bar" role="region" aria-label="批量下载工具栏" hidden>
+          <button type="button" id="channel-batch-select-all">全选当前列表</button>
+          <button type="button" id="channel-batch-clear">取消全选</button>
+          <label for="channel-batch-format" class="sr-only">批量下载格式</label>
+          <select id="channel-batch-format" aria-label="批量下载格式">
+            <option value="1080" selected>1080p（推荐）</option>
+            <option value="mp4">MP4 H.264+AAC 1080p</option>
+            <option value="mp4-720">MP4 H.264+AAC 720p</option>
+            <option value="mp4-480">MP4 H.264+AAC 480p</option>
+            <option value="mp4-360">MP4 H.264+AAC 360p</option>
+            <option value="720">最高 720p</option>
+            <option value="480">最高 480p</option>
+            <option value="best">最高画质（可达 4K）</option>
+            <option value="audio">仅音频（m4a / webm）</option>
+            <option value="txt">文稿（.txt）</option>
+            <option value="srt">字幕（.srt）</option>
+          </select>
+          <button type="button" id="channel-batch-start">开始下载（已选 0 个）</button>
+          <button type="button" id="channel-batch-open-downloads">前往下载页</button>
+          <button type="button" id="channel-batch-exit">退出批量模式</button>
+          <div id="channel-batch-status" class="status-text" role="status" aria-live="polite"></div>
         </div>
         <pre id="channel-description" class="description-text" hidden></pre>
       </div>
@@ -150,7 +173,10 @@
           </select>
           <button type="button" id="music-download-btn">下载</button>
         </div>
-        <div id="music-download-status" class="status-text" role="status" aria-live="polite" hidden></div>
+        <div class="download-status-row">
+          <div id="music-download-status" class="status-text" role="status" aria-live="polite" hidden></div>
+          <button type="button" id="music-open-downloads-btn" hidden>查看下载页</button>
+        </div>
       </div>
       <div id="music-status" class="status-text" role="status" aria-live="polite"></div>
       <ul id="music-list" class="video-list" aria-label="音乐曲目列表"></ul>
@@ -269,7 +295,10 @@
         </select>
         <button type="button" id="watch-download-btn">下载</button>
       </div>
-      <div id="watch-download-status" class="status-text" role="status" aria-live="polite" hidden></div>
+      <div class="download-status-row">
+        <div id="watch-download-status" class="status-text" role="status" aria-live="polite" hidden></div>
+        <button type="button" id="watch-open-downloads-btn" hidden>查看下载页</button>
+      </div>
 
       <div id="media-container" class="media-container" aria-label="媒体播放器"></div>
 
@@ -432,6 +461,7 @@
   </footer>
 
   <script src="hls.min.js"></script>
+  <script src="downloads_ext.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

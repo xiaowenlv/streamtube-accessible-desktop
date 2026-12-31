@@ -108,6 +108,7 @@ pub fn run() {
             commands::get_shorts_feed,
             commands::get_subscriptions,
             commands::get_subscription_feed,
+            commands::load_more_subscription_feed,
             commands::subscribe,
             commands::unsubscribe,
             commands::get_history,

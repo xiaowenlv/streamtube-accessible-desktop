@@ -19,7 +19,7 @@ pub struct AppState {
     pub last_video_id: Mutex<Option<String>>,
     pub pending_login: Mutex<Option<auth::DeviceCode>>,
     pub downloads: downloads::DownloadManager,
-    pub account_feed_cache: Mutex<Option<Vec<VideoItem>>>,
+    pub account_feed_cache: Mutex<Option<(Vec<VideoItem>, Option<String>)>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -650,6 +650,7 @@ pub struct SubscriptionFeedDto {
     pub effective_source: String,
     pub signed_in: bool,
     pub notice: Option<String>,
+    pub continuation: Option<String>,
 }
 
 fn resolve_sub_source(requested: Option<&str>, signed_in: bool) -> (&'static str, Option<String>) {
@@ -719,28 +720,31 @@ pub async fn get_subscription_feed(
 
     if effective == "account" {
         if !force_refresh {
-            if let Some(cached) = state.account_feed_cache.lock().clone() {
+            if let Some((cached, cont)) = state.account_feed_cache.lock().clone() {
                 if !cached.is_empty() {
                     return Ok(SubscriptionFeedDto {
                         items: cached,
                         effective_source: "account".to_string(),
                         signed_in: true,
                         notice,
+                        continuation: cont,
                     });
                 }
             }
         }
-        let (items, _cont) = tauri::async_runtime::spawn_blocking(move || {
-            auth::subscriptions_videos(2).map_err(|e| e.to_string())
+        let (mut items, cont) = tauri::async_runtime::spawn_blocking(move || {
+            auth::subscriptions_videos(4).map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())??;
-        *state.account_feed_cache.lock() = Some(items.clone());
+        feed::sort_feed(&mut items);
+        *state.account_feed_cache.lock() = Some((items.clone(), cont.clone()));
         return Ok(SubscriptionFeedDto {
             items,
             effective_source: "account".to_string(),
             signed_in: true,
             notice,
+            continuation: cont,
         });
     }
 
@@ -766,6 +770,51 @@ pub async fn get_subscription_feed(
         effective_source: "local".to_string(),
         signed_in,
         notice,
+        continuation: None,
+    })
+}
+
+#[tauri::command]
+pub async fn load_more_subscription_feed(
+    state: tauri::State<'_, AppState>,
+    continuation: String,
+) -> Result<SubscriptionFeedDto, String> {
+    if !auth::signed_in() {
+        return Err("尚未登录账号，无法加载更多云端订阅视频。".to_string());
+    }
+    let token = continuation.trim().to_string();
+    if token.is_empty() {
+        return Err("缺少分页令牌。".to_string());
+    }
+
+    let req_token = token.clone();
+    let page = tauri::async_runtime::spawn_blocking(move || {
+        auth::browse_continue(&req_token).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let next_cont = page.continuation.filter(|next| next != &token);
+    let mut cache = state.account_feed_cache.lock();
+    let mut merged = cache.as_ref().map(|(v, _)| v.clone()).unwrap_or_default();
+    let mut seen: std::collections::HashSet<String> =
+        merged.iter().map(|v| v.id.clone()).collect();
+    for item in page.items {
+        if let Item::Video(v) = item {
+            if seen.insert(v.id.clone()) {
+                merged.push(v);
+            }
+        }
+    }
+    feed::sort_feed(&mut merged);
+    *cache = Some((merged.clone(), next_cont.clone()));
+
+    Ok(SubscriptionFeedDto {
+        items: merged,
+        effective_source: "account".to_string(),
+        signed_in: true,
+        notice: None,
+        continuation: next_cont,
     })
 }
 

@@ -1,10 +1,25 @@
 name: Build Windows (Portable)
 
+permissions:
+  contents: write
+
 on:
   push:
     branches:
       - main
+    paths-ignore:
+      - '**.md'
+      - 'README.md'
+      - 'README.zh-CN.md'
+    tags:
+      - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '要自动发布 Release 的版本号标签（例如 v1.0.1）；留空则仅构建不发布'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   build-windows:
@@ -76,9 +91,19 @@ jobs:
           "@ | Set-Content -Path portable/PORTABLE_NOTE.txt -Encoding UTF8
           Compress-Archive -Path portable/* -DestinationPath StreamTube-Accessible-Windows-Portable.zip -Force
 
-      - name: Upload portable Windows ZIP artifact
+      - name: Upload portable Windows artifact (unzipped folder to avoid double zip)
         uses: actions/upload-artifact@v4
         with:
           name: StreamTube-Accessible-Windows-Portable
           if-no-files-found: error
-          path: StreamTube-Accessible-Windows-Portable.zip
+          path: portable/
+
+      - name: Publish GitHub Release
+        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          name: "StreamTube 无障碍桌面版 ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}"
+          generate_release_notes: true
+          target_commitish: ${{ github.sha }}
+          files: StreamTube-Accessible-Windows-Portable.zip

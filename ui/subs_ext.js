@@ -7,6 +7,7 @@
   let isLoadingMore = false;
   let syncSeq = 0;
   let pendingAppendMessage = null;
+  let pendingFocusBtn = false;
 
   function announce(msg) {
     const el = document.getElementById("live-announcer");
@@ -29,6 +30,7 @@
   async function syncAccountContinuation() {
     if (!invoke || isLoadingMore) return;
     const statusEl = document.getElementById("subs-feed-status");
+    const btn = document.getElementById("subs-load-more-btn");
     const txt = (statusEl && statusEl.textContent) || "";
     if (
       txt.includes("正在加载更多订阅视频") ||
@@ -41,6 +43,8 @@
       if (txt.includes("本地订阅") || txt.includes("失败")) {
         currentContinuation = null;
         currentCount = 0;
+        pendingAppendMessage = null;
+        pendingFocusBtn = false;
         updateButton();
       }
       return;
@@ -65,9 +69,16 @@
         statusEl.textContent = msg;
         announce(msg);
       }
+      if (pendingFocusBtn) {
+        pendingFocusBtn = false;
+        if (btn && !btn.hidden) {
+          btn.focus();
+        }
+      }
     } catch (_err) {
       if (seq !== syncSeq) return;
       currentContinuation = null;
+      pendingFocusBtn = false;
       updateButton();
     }
   }
@@ -75,11 +86,11 @@
   async function handleLoadMore() {
     if (!invoke || isLoadingMore || !currentContinuation) return;
     const statusEl = document.getElementById("subs-feed-status");
-    const btn = document.getElementById("subs-load-more-btn");
     const prevCount = currentCount;
     const token = currentContinuation;
 
     isLoadingMore = true;
+    pendingFocusBtn = false;
     updateButton();
     if (statusEl) statusEl.textContent = "正在加载更多订阅视频…";
 
@@ -96,13 +107,14 @@
       currentContinuation = nextCont;
 
       pendingAppendMessage = added > 0
-        ? `已追加加载 ${added} 个视频，共 ${items.length} 个。`
-        : `没有更多新的订阅视频，当前共 ${items.length} 个。`;
+        ? `已追加加载 ${added} 个视频，当前已显示 ${items.length} 个。`
+        : `没有更多新的订阅视频，当前已显示 ${items.length} 个。`;
 
       // Re-render natively via app.js's cached get_subscription_feed path
       const feedTab = document.getElementById("subs-tab-feed");
       if (feedTab) {
         isLoadingMore = false;
+        pendingFocusBtn = !!nextCont;
         updateButton();
         feedTab.click();
       } else if (statusEl) {
@@ -114,12 +126,11 @@
       const msg = `加载更多订阅视频失败：${err}`;
       if (statusEl) statusEl.textContent = msg;
       announce(msg);
+      pendingAppendMessage = null;
+      pendingFocusBtn = false;
     } finally {
       isLoadingMore = false;
       updateButton();
-      if (btn && !btn.hidden) {
-        btn.focus();
-      }
     }
   }
 

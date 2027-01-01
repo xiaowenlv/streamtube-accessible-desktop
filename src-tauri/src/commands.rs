@@ -19,7 +19,7 @@ pub struct AppState {
     pub last_video_id: Mutex<Option<String>>,
     pub pending_login: Mutex<Option<auth::DeviceCode>>,
     pub downloads: downloads::DownloadManager,
-    pub account_feed_cache: Mutex<Option<(Vec<VideoItem>, Option<String>)>>,
+    pub account_feed_cache: Mutex<Option<(Vec<VideoItem>, usize, Option<String>)>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -709,6 +709,72 @@ pub async fn get_subscriptions(source: Option<String>) -> Result<SubscriptionsDt
     .map_err(|e| e.to_string())?
 }
 
+const ACCOUNT_FEED_PAGE_SIZE: usize = 60;
+
+fn fetch_account_feed_via_rss() -> Result<(Vec<VideoItem>, String), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let channels = auth::subscribed_channels()
+        .map_err(|e| format!("获取账号订阅频道列表失败：{e}"))?;
+    let total = channels.len();
+    if total == 0 {
+        return Err("账号当前没有订阅任何频道，或未能获取订阅频道列表。".to_string());
+    }
+
+    let next = AtomicUsize::new(0);
+    let ok_count = AtomicUsize::new(0);
+    let workers = 10.min(total.max(1));
+
+    let chunks: Vec<Vec<VideoItem>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let channels_ref = &channels;
+            let next_ref = &next;
+            let ok_ref = &ok_count;
+            handles.push(scope.spawn(move || {
+                let mut local_items = Vec::new();
+                loop {
+                    let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(ch) = channels_ref.get(i) else { break };
+                    if let Ok((_, mut vids)) = services::channel_rss(&ch.id) {
+                        ok_ref.fetch_add(1, Ordering::Relaxed);
+                        for v in &mut vids {
+                            if v.channel_name.is_empty() {
+                                v.channel_name = ch.name.clone();
+                            }
+                            v.channel_id.get_or_insert_with(|| ch.id.clone());
+                            if v.channel_avatar.is_none() {
+                                v.channel_avatar = ch.avatar.clone();
+                            }
+                        }
+                        local_items.extend(vids);
+                    }
+                }
+                local_items
+            }));
+        }
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    });
+
+    let succeeded = ok_count.load(Ordering::Relaxed);
+    if succeeded == 0 {
+        return Err(format!(
+            "未能从账号的 {total} 个订阅频道拉取到 RSS 内容，请检查网络后重试。"
+        ));
+    }
+
+    let mut all_items: Vec<VideoItem> = chunks.into_iter().flatten().collect();
+    feed::sort_feed(&mut all_items);
+    let summary = format!(
+        "已通过频道 RSS 聚合 {succeeded}/{total} 个订阅频道，共 {} 个视频。",
+        all_items.len()
+    );
+    Ok((all_items, summary))
+}
+
 #[tauri::command]
 pub async fn get_subscription_feed(
     state: tauri::State<'_, AppState>,
@@ -720,30 +786,32 @@ pub async fn get_subscription_feed(
 
     if effective == "account" {
         if !force_refresh {
-            if let Some((cached, cont)) = state.account_feed_cache.lock().clone() {
+            if let Some((cached, shown, cached_notice)) = state.account_feed_cache.lock().clone() {
                 if !cached.is_empty() {
+                    let end = shown.max(ACCOUNT_FEED_PAGE_SIZE).min(cached.len());
+                    let cont = (end < cached.len()).then(|| format!("offset:{end}"));
                     return Ok(SubscriptionFeedDto {
-                        items: cached,
+                        items: cached[..end].to_vec(),
                         effective_source: "account".to_string(),
                         signed_in: true,
-                        notice,
+                        notice: cached_notice.or(notice),
                         continuation: cont,
                     });
                 }
             }
         }
-        let (mut items, cont) = tauri::async_runtime::spawn_blocking(move || {
-            auth::subscriptions_videos(4).map_err(|e| e.to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        feed::sort_feed(&mut items);
-        *state.account_feed_cache.lock() = Some((items.clone(), cont.clone()));
+        let (all_items, summary) = tauri::async_runtime::spawn_blocking(fetch_account_feed_via_rss)
+            .await
+            .map_err(|e| e.to_string())??;
+        let end = all_items.len().min(ACCOUNT_FEED_PAGE_SIZE);
+        let cont = (end < all_items.len()).then(|| format!("offset:{end}"));
+        let slice = all_items[..end].to_vec();
+        *state.account_feed_cache.lock() = Some((all_items, end, Some(summary.clone())));
         return Ok(SubscriptionFeedDto {
-            items,
+            items: slice,
             effective_source: "account".to_string(),
             signed_in: true,
-            notice,
+            notice: Some(summary),
             continuation: cont,
         });
     }
@@ -782,38 +850,31 @@ pub async fn load_more_subscription_feed(
     if !auth::signed_in() {
         return Err("尚未登录账号，无法加载更多云端订阅视频。".to_string());
     }
-    let token = continuation.trim().to_string();
-    if token.is_empty() {
-        return Err("缺少分页令牌。".to_string());
-    }
+    let token = continuation.trim();
+    let offset = token
+        .strip_prefix("offset:")
+        .and_then(|s| s.parse::<usize>().ok())
+        .ok_or_else(|| "无效的分页令牌，请点击“刷新动态”重试。".to_string())?;
 
-    let req_token = token.clone();
-    let page = tauri::async_runtime::spawn_blocking(move || {
-        auth::browse_continue(&req_token).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    let next_cont = page.continuation.filter(|next| next != &token);
     let mut cache = state.account_feed_cache.lock();
-    let mut merged = cache.as_ref().map(|(v, _)| v.clone()).unwrap_or_default();
-    let mut seen: std::collections::HashSet<String> =
-        merged.iter().map(|v| v.id.clone()).collect();
-    for item in page.items {
-        if let Item::Video(v) = item {
-            if seen.insert(v.id.clone()) {
-                merged.push(v);
-            }
-        }
+    let Some((all_items, shown, cached_notice)) = cache.as_mut() else {
+        return Err("订阅缓存已清空，请点击“刷新动态”重新加载。".to_string());
+    };
+    if all_items.is_empty() {
+        return Err("订阅缓存为空，请点击“刷新动态”重新加载。".to_string());
     }
-    feed::sort_feed(&mut merged);
-    *cache = Some((merged.clone(), next_cont.clone()));
+
+    let total = all_items.len();
+    let start = offset.min(total);
+    let end = (start + ACCOUNT_FEED_PAGE_SIZE).min(total);
+    *shown = end;
+    let next_cont = (end < total).then(|| format!("offset:{end}"));
 
     Ok(SubscriptionFeedDto {
-        items: merged,
+        items: all_items[..end].to_vec(),
         effective_source: "account".to_string(),
         signed_in: true,
-        notice: None,
+        notice: cached_notice.clone(),
         continuation: next_cont,
     })
 }
